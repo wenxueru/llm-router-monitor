@@ -160,22 +160,31 @@ These options require an enabled web port and apply to both single-Router and mu
 
 ### Keepalive
 
-Keepalive is off by default. Choose a mode in the dashboard or at startup.
+Keepalive sends synthetic requests directly to SGLang workers. It is off by default. Choose a mode in **Settings → Keepalive** or at startup.
 
 | Mode | Option | Scheduling |
 | --- | --- | --- |
-| Adaptive | `--keepalive` | Warm idle workers in rounds. Inference traffic cancels keepalive. Resume after five quiet seconds once workers are idle. |
-| Unconditional | `--keepalive-unconditional` | Send requests to workers with a known model. Start a replacement after each success, including during inference traffic. |
+| Adaptive | `--keepalive` | Warm idle workers in rounds. Cancel requests when inference traffic arrives and resume after five quiet seconds once workers are idle. |
+| Unconditional | `--keepalive-unconditional` | Replace each successful request immediately, including during inference traffic. Retry failed requests individually. |
+
+For a named Router, set `"keepalive": true` for adaptive mode or `"keepalive_unconditional": true` for unconditional mode.
+
+#### Model selection
+
+All known models are selected by default. In **Settings → Keepalive**, choose **Selected models only** to check models with available workers. Clear the selection to pause requests.
+
+Repeat `--keepalive-model` at startup to select multiple models.
 
 ```bash
-rmon http://127.0.0.1:2730 --keepalive-unconditional
+rmon http://127.0.0.1:2730 --keepalive-unconditional \
+  --keepalive-model model-a --keepalive-model model-b
 ```
 
-- Set `"keepalive": true` or `"keepalive_unconditional": true` on a named Router to select its mode.
-- `--keepalive-concurrency` caps requests per worker. Three eligible workers with a limit of eight can run up to 24 concurrent keepalive requests.
-- Monitor accepts and ignores the legacy `--keepalive-total-concurrency` option and `keepalive_total_concurrency` JSON field.
-- Adaptive mode pauses when Router metrics are missing or worker observations are stale. Failed rounds use exponential backoff.
-- The `keepalive` field in `/data` reports status, in-flight requests, dispatches, and cancellations.
+In named Router JSON and `PUT /settings/keepalive`, set `keepalive_models` to a list of model names, `null` for all known models, or `[]` to send no requests. The legacy JSON field `keepalive_model` and the `KEEPALIVE_MODEL` environment variable each select one model.
+
+#### Tuning
+
+Adaptive mode pauses when Router metrics are missing or worker observations are stale. Failed rounds use exponential backoff. The `keepalive` field in `/data` reports status, in-flight requests, dispatches, and cancellations.
 
 | Option | Default | Purpose |
 | --- | --- | --- |
@@ -187,7 +196,9 @@ rmon http://127.0.0.1:2730 --keepalive-unconditional
 | `--keepalive-min-tokens` | `0` | Minimum generated tokens, with `0` using the worker default |
 | `--keepalive-max-tokens` | `64` | Generation budget limit. The random budget starts at one quarter of the limit, or the configured minimum if higher |
 
-Random length and budget lower bounds round down and use a minimum of 1. Use `--keepalive-model` to target one model.
+Concurrency is per worker. With the default of eight, three eligible workers can run up to 24 requests. Monitor accepts and ignores the legacy `--keepalive-total-concurrency` option and `keepalive_total_concurrency` JSON field.
+
+Random length and budget lower bounds round down to a minimum of 1.
 
 ### Registration cleanup
 

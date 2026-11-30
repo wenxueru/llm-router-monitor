@@ -5,6 +5,7 @@ import json
 import threading
 import time
 import unittest
+from dataclasses import replace
 from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -66,28 +67,34 @@ class KeepaliveTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(stop.is_set())
 
     def test_adaptive_uses_per_worker_budget_for_eligible_workers(self):
-        config = MonitorConfig(host="router", keepalive_model="chosen", keepalive_concurrency=3)
+        selected = frozenset({"chosen", "opt-in"})
+        config = MonitorConfig(host="router", keepalive_models=selected, keepalive_concurrency=3)
         store = SnapshotStore()
         warmer = KeepaliveWarmer(config, store)
         snapshot = {
             "router_type": "sglang",
-            "by_model": {"chosen": ["first", "second", "unknown"], "other": ["other"]},
+            "by_model": {"chosen": ["first", "unobserved"], "opt-in": ["second"], "other": ["other"], "unknown": ["unknown"]},
             "active_pw": {"first": 0, "second": 0, "other": 0},
-            "worker_rows": [{"url": url, "running": 0, "waiting": 0} for url in ("first", "second", "unknown", "other")],
-        }
-        self.assertEqual(
-            list(warmer.request_slots(snapshot)),
-            [
-                ("first", "chosen", 0),
-                ("second", "chosen", 0),
-                ("first", "chosen", 1),
-                ("second", "chosen", 1),
-                ("first", "chosen", 2),
-                ("second", "chosen", 2),
+            "worker_rows": [
+                {"url": url, "running": 0, "waiting": 0} for url in ("first", "second", "unobserved", "unknown", "other")
             ],
+        }
+        self.assertCountEqual(
+            ((url, model) for url, model, _ in warmer.request_slots(snapshot)),
+            [("first", "chosen"), ("second", "opt-in")] * 3,
         )
         snapshot["worker_rows"][-1]["waiting"] = 1
         self.assertEqual(list(warmer.request_slots(snapshot)), [])
+        selected_workers = {("first", "chosen"), ("unobserved", "chosen"), ("second", "opt-in")}
+        for models, workers in (
+            (selected, selected_workers),
+            (frozenset(), set()),
+            (None, selected_workers | {("other", "other")}),
+        ):
+            with self.subTest(models=models):
+                unconditional = KeepaliveWarmer(replace(config, keepalive_unconditional=True, keepalive_models=models), store)
+                actual = ((url, model) for url, model, _ in unconditional.request_slots(snapshot))
+                self.assertCountEqual(actual, list(workers) * 3)
         snapshot["worker_rows"][-1]["waiting"] = 0
         snapshot["by_model"] = {"other": ["other"]}
         self.assertEqual(list(warmer.request_slots(snapshot)), [])

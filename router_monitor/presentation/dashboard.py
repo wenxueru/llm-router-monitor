@@ -40,7 +40,7 @@ def _keepalive_supported(target: RouterTarget, snapshot: dict) -> bool:
 def _keepalive_view(settings: KeepaliveSettings, snapshot: dict, *, supported: bool, local: bool) -> dict:
     return {
         "settings": settings,
-        "models": [model for model in snapshot.get("by_model", {}) if model != "unknown"],
+        "models": [model for model, workers in snapshot.get("by_model", {}).items() if workers and model != "unknown"],
         "supported": supported,
         "editable": local and (supported or settings.mode != "off"),
     }

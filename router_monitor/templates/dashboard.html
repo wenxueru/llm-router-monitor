@@ -311,30 +311,34 @@
       .settings-advanced { border-top: 1px solid var(--line); padding-top: 8px; }
       .settings-advanced summary { color: var(--muted); padding: 2px 0; }
       .settings-advanced summary:hover { color: var(--text); }
-      .settings-advanced-body { display: grid; gap: 12px; margin-top: 8px; }
-      .settings-model-input { display: flex; align-items: stretch; gap: 6px; }
-      .settings-model-input button { padding: 5px 9px; white-space: nowrap; font-size: 12px; }
+      .settings-advanced-body { margin-top: 8px; }
+      .settings-model-picker { margin-top: 6px; }
+      .settings-model-picker p { margin: 0; }
       .settings-model-list {
         display: grid;
         gap: 2px;
         padding: 4px;
-        margin-top: 5px;
         max-height: 124px;
         overflow: auto;
         border: 1px solid var(--line);
         border-radius: 8px;
         background: var(--inset);
       }
-      .settings-model-list button {
-        text-align: left;
+      .settings-model-list label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 7px;
+        cursor: pointer;
+      }
+      .settings-model-list input { width: auto; margin: 0; accent-color: var(--blue); }
+      .settings-model-list span {
+        min-width: 0;
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
-        border: 0;
-        background: transparent;
-        font-size: 12px;
       }
-      .settings-model-list button:hover { background: var(--hover); }
+      .settings-model-list label:hover { background: var(--hover); }
       .settings-footer {
         position: sticky;
         bottom: 0;
@@ -762,6 +766,17 @@
               </label>
               <p class="muted" id="keepalive-mode-note"></p>
             </div>
+            <section aria-labelledby="keepalive-model-label">
+              <h3 id="keepalive-model-label" data-i18n="Worker models">Worker models</h3>
+              <select id="keepalive-model-scope" aria-labelledby="keepalive-model-label" aria-controls="keepalive-model-picker">
+                <option value="all" data-i18n="All known models">All known models</option>
+                <option value="selected" data-i18n="Selected models only">Selected models only</option>
+              </select>
+              <div class="settings-model-picker" id="keepalive-model-picker" hidden>
+                <div class="settings-model-list" id="keepalive-models" hidden></div>
+                <p class="muted" id="keepalive-models-empty" data-i18n="No models with available workers." hidden>No models with available workers.</p>
+              </div>
+            </section>
             <section aria-labelledby="keepalive-limits">
               <h3 id="keepalive-limits" data-i18n="Request limits">Request limits</h3>
               <div class="settings-grid">
@@ -775,27 +790,15 @@
             </section>
             <details class="settings-advanced" id="keepalive-advanced">
               <summary data-i18n="Advanced">Advanced</summary>
-              <div class="settings-advanced-body">
-                <div>
-                  <label for="keepalive-model" data-i18n="Worker model">Worker model</label>
-                  <div class="settings-model-input">
-                    <input id="keepalive-model" autocomplete="off" placeholder="All known models"
-                      data-i18n-placeholder="All known models" data-keepalive="keepalive_model" />
-                    <button id="keepalive-model-toggle" type="button" data-i18n="Choose model"
-                      aria-expanded="false" aria-controls="keepalive-models">Choose model</button>
-                  </div>
-                  <div class="settings-model-list" id="keepalive-models" hidden></div>
-                </div>
-                <div class="settings-grid">
-                  <label><span data-i18n="Prompt length (words)">Prompt length (words)</span>
-                    <input type="number" min="1" step="1" required data-keepalive="keepalive_prompt_words" /></label>
-                  <label><span id="keepalive-interval-label" data-i18n="Round interval (s)">Round interval (s)</span>
-                    <input type="number" min="0.1" step="any" required data-keepalive="keepalive_interval" /></label>
-                  <label id="keepalive-traffic-setting"><span data-i18n="Traffic check interval (s)">Traffic check interval (s)</span>
-                    <input type="number" min="0.1" step="any" required data-keepalive="keepalive_traffic_poll_interval" /></label>
-                  <label id="keepalive-backoff-setting"><span data-i18n="Maximum backoff (s)">Maximum backoff (s)</span>
-                    <input type="number" min="0.1" step="any" required data-keepalive="keepalive_max_interval" /></label>
-                </div>
+              <div class="settings-grid settings-advanced-body">
+                <label><span data-i18n="Prompt length (words)">Prompt length (words)</span>
+                  <input type="number" min="1" step="1" required data-keepalive="keepalive_prompt_words" /></label>
+                <label><span id="keepalive-interval-label" data-i18n="Round interval (s)">Round interval (s)</span>
+                  <input type="number" min="0.1" step="any" required data-keepalive="keepalive_interval" /></label>
+                <label id="keepalive-traffic-setting"><span data-i18n="Traffic check interval (s)">Traffic check interval (s)</span>
+                  <input type="number" min="0.1" step="any" required data-keepalive="keepalive_traffic_poll_interval" /></label>
+                <label id="keepalive-backoff-setting"><span data-i18n="Maximum backoff (s)">Maximum backoff (s)</span>
+                  <input type="number" min="0.1" step="any" required data-keepalive="keepalive_max_interval" /></label>
               </div>
             </details>
           </fieldset>
@@ -1298,9 +1301,10 @@ var po={},fo={};var go,vo=function(){function t(t,e,n){var i=this;this._sleepAft
           "Minimum output tokens": "最少生成 Token",
           "Maximum output tokens": "最多生成 Token",
           Advanced: "高级设置",
-          "Worker model": "Worker 模型",
-          "Choose model": "选择模型",
+          "Worker models": "保活模型",
           "All known models": "所有已识别模型",
+          "Selected models only": "仅选中的模型",
+          "No models with available workers.": "当前没有模型有可用 Worker。",
           "Prompt length (words)": "上下文长度（词）",
           "Round interval (s)": "轮次间隔（秒）",
           "Failure retry interval (s)": "失败重试间隔（秒）",
@@ -2545,11 +2549,53 @@ var po={},fo={};var go,vo=function(){function t(t,e,n){var i=this;this._sleepAft
           }
         }
 
+        function bindKeepaliveModels() {
+          const scope = $("keepalive-model-scope"), picker = $("keepalive-model-picker");
+          const list = $("keepalive-models"), empty = $("keepalive-models-empty");
+          let choices = [], savedScope;
+
+          function showSelection() {
+            picker.hidden = scope.value !== "selected";
+          }
+          function appendChoice(name, checked) {
+            const choice = document.createElement("input");
+            choice.type = "checkbox";
+            choice.checked = checked;
+            const label = document.createElement("label"), text = document.createElement("span");
+            text.textContent = text.title = name;
+            label.append(choice, text);
+            list.append(label);
+            return {name, choice, checked};
+          }
+
+          scope.onchange = showSelection;
+          return {
+            fill({models, settings: {keepalive_models: selected}}) {
+              const savedModels = new Set(selected);
+              list.replaceChildren();
+              choices = models.map(name => appendChoice(name, savedModels.has(name)));
+              list.hidden = choices.length === 0;
+              empty.hidden = choices.length > 0;
+              scope.value = savedScope = selected === null ? "all" : "selected";
+              showSelection();
+            },
+            hasDraft() {
+              return scope.value !== savedScope || (
+                scope.value === "selected" && choices.some(({choice, checked}) => choice.checked !== checked)
+              );
+            },
+            value() {
+              if (scope.value === "all") return null;
+              return choices.filter(({choice}) => choice.checked).map(({name}) => name);
+            },
+          };
+        }
+
         function bindSettings() {
           const dialog = $("settings"), toggle = $("settings-toggle");
           const display = $("show-display-settings"), keepalive = $("show-keepalive-settings");
           const form = $("keepalive-settings"), fields = $("keepalive-fields"), save = $("save-keepalive");
-          const model = $("keepalive-model"), modelToggle = $("keepalive-model-toggle"), models = $("keepalive-models");
+          const models = bindKeepaliveModels();
           const inputs = [...document.querySelectorAll("[data-keepalive]")];
           const adaptiveFields = inputs.filter(input =>
             ["keepalive_traffic_poll_interval", "keepalive_max_interval"].includes(input.dataset.keepalive),
@@ -2588,29 +2634,12 @@ var po={},fo={};var go,vo=function(){function t(t,e,n){var i=this;this._sleepAft
             $("display-settings").hidden = showKeepalive;
             form.hidden = !showKeepalive;
           }
-          function showModels(open) {
-            models.hidden = !open;
-            modelToggle.setAttribute("aria-expanded", open);
-          }
-          function modelChoice(name) {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.textContent = name || t("All known models");
-            button.title = button.textContent;
-            button.onclick = () => {
-              model.value = name;
-              showModels(false);
-              model.focus();
-            };
-            return button;
-          }
           function fill(view) {
             savedSettings = view.settings;
             for (const input of inputs) input.value = String(savedSettings[input.dataset.keepalive]);
             for (const option of $("keepalive-mode").options)
               option.disabled = !view.supported && option.value !== "off";
-            models.replaceChildren(...["", ...view.models].map(modelChoice));
-            showModels(false);
+            models.fill(view);
             editable = view.editable;
             modeNote();
           }
@@ -2623,8 +2652,10 @@ var po={},fo={};var go,vo=function(){function t(t,e,n){var i=this;this._sleepAft
           };
           $("settings-close").onclick = () => dialog.close();
           dialog.addEventListener("cancel", event => {
-            const hasDraft = savedSettings && inputs.some(input =>
-              !input.disabled && input.value !== String(savedSettings[input.dataset.keepalive]),
+            const hasDraft = savedSettings && (
+              models.hasDraft() || inputs.some(input =>
+                !input.disabled && input.value !== String(savedSettings[input.dataset.keepalive]),
+              )
             );
             if (busy || hasDraft) event.preventDefault();
           });
@@ -2653,7 +2684,6 @@ var po={},fo={};var go,vo=function(){function t(t,e,n){var i=this;this._sleepAft
             }
           };
           $("keepalive-mode").onchange = modeNote;
-          modelToggle.onclick = () => showModels(models.hidden);
           const advanced = $("keepalive-advanced");
           form.addEventListener("invalid", event => {
             if (advanced.contains(event.target)) advanced.open = true;
@@ -2662,6 +2692,7 @@ var po={},fo={};var go,vo=function(){function t(t,e,n){var i=this;this._sleepAft
             event.preventDefault();
             if (!editable || busy) return;
             const settings = {...savedSettings};
+            if (models.hasDraft()) settings.keepalive_models = models.value();
             for (const input of inputs) {
               if (!input.disabled) {
                 settings[input.dataset.keepalive] = input.getAttribute("type") === "number" ? Number(input.value) : input.value;

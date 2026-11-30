@@ -152,7 +152,8 @@ class KeepaliveWarmer:
             return False
 
     def request_slots(self, snapshot: dict) -> Iterator[tuple[str, str, int]]:
-        if snapshot.get("router_type") != "sglang":
+        models = self.config.keepalive_models
+        if snapshot.get("router_type") != "sglang" or (models is not None and not models):
             return
         idle = None
         if not self.config.keepalive_unconditional:
@@ -166,11 +167,10 @@ class KeepaliveWarmer:
                 url = row["url"]
                 if running == waiting == 0 and url in active and active[url] <= 0:
                     idle.add(url)
-        model_filter = self.config.keepalive_model
         workers = [
             (url, model)
             for model, urls in snapshot["by_model"].items()
-            if model != "unknown" and (not model_filter or model == model_filter)
+            if model != "unknown" and (models is None or model in models)
             for url in urls
             if idle is None or url in idle
         ]

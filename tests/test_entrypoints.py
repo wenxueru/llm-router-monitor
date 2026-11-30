@@ -49,8 +49,15 @@ class ConfigTests(unittest.TestCase):
                     "keepalive_traffic_poll_interval": 0.25,
                     "keepalive_concurrency": 20,
                     "keepalive_total_concurrency": 1,
+                    "keepalive_model": "legacy-model-ignored",
+                    "keepalive_models": ["model-a", "model-b"],
                 },
-                "proxy": {"endpoint": "http://proxy:8080", "router_type": "nginx", "worker_urls": ["http://worker/"]},
+                "proxy": {
+                    "endpoint": "http://proxy:8080",
+                    "router_type": "nginx",
+                    "worker_urls": ["http://worker/"],
+                    "keepalive_model": "legacy-model",
+                },
             }
             path.write_text(json.dumps(entries))
             with patch("router_monitor.cli.MonitorApplication") as application:
@@ -65,8 +72,10 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(targets["inference"].keepalive_min_tokens, 32)
                 self.assertEqual(targets["inference"].keepalive_traffic_poll_interval, 0.25)
                 self.assertEqual(targets["inference"].keepalive_concurrency, 20)
+                self.assertEqual(targets["inference"].keepalive_models, {"model-a", "model-b"})
                 self.assertEqual(targets["proxy"].router_type, RouterType.nginx)
                 self.assertEqual(targets["proxy"].worker_urls, ("http://worker",))
+                self.assertEqual(targets["proxy"].keepalive_models, {"legacy-model"})
                 for target in targets.values():
                     self.assertEqual(target.history_window, 90)
                     self.assertEqual(target.unregister_unavailable_after, 0)
@@ -92,7 +101,9 @@ class ConfigTests(unittest.TestCase):
                     application.assert_not_called()
 
     def test_environment_defaults_and_cli_overrides(self):
-        with patch.dict(os.environ, {"PROM_PORT": "30000", "INTERVAL": "5", "KEEPALIVE_MAX_TOKENS": "128"}, clear=True):
+        defaults = {"PROM_PORT": "30000", "INTERVAL": "5", "KEEPALIVE_MAX_TOKENS": "128", "KEEPALIVE_MODEL": "model from env"}
+        with patch.dict(os.environ, defaults, clear=True):
+            self.assertEqual(self.invoke().keepalive_models, {"model from env"})
             config = self.invoke([
                 "--host",
                 "192.0.2.1",
@@ -104,12 +115,17 @@ class ConfigTests(unittest.TestCase):
                 "16",
                 "--keepalive-total-concurrency",
                 "1",
+                "--keepalive-model",
+                "model-a",
+                "--keepalive-model",
+                "model-b",
             ])
         self.assertEqual(config.prom_port, 30000)
         self.assertEqual(config.interval, 1)
         self.assertEqual(config.host, "192.0.2.1")
         self.assertEqual(config.keepalive_max_tokens, 256)
         self.assertEqual(config.keepalive_concurrency, 16)
+        self.assertEqual(config.keepalive_models, {"model-a", "model-b"})
         with patch.dict(os.environ, {}, clear=True):
             default = self.invoke()
             self.assertEqual(default.host, "127.0.0.1")
@@ -117,6 +133,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(default.history_window, 120)
             self.assertEqual(default.keepalive_mode, "off")
             self.assertEqual(default.keepalive_max_tokens, 64)
+            self.assertIsNone(default.keepalive_models)
             self.assertFalse(default.auto_unregister)
             self.assertEqual(default.unregister_unavailable_after, 1800)
             self.assertEqual(self.invoke(["--unregister-unavailable-after", "0"]).unregister_unavailable_after, 0)
@@ -277,10 +294,15 @@ class DashboardTests(unittest.TestCase):
         sessions = Queue()
 
         def run(warmer, stop):
-            concurrency = warmer.config.keepalive_concurrency
-            sessions.put(("started", concurrency, warmer.config.keepalive_unconditional))
+            sessions.put(("started", warmer.config, stop))
             stop.wait(5)
-            sessions.put(("stopped", concurrency))
+            sessions.put(("stopped", warmer.config.keepalive_concurrency))
+
+        def assert_started(mode, concurrency, models):
+            event, config, stop = sessions.get(timeout=2)
+            self.assertEqual((event, config.keepalive_mode, config.keepalive_concurrency), ("started", mode, concurrency))
+            self.assertEqual(config.keepalive_models, models)
+            return stop
 
         path = "/settings/keepalive"
         scope = {"router": "router & test"}
@@ -291,16 +313,27 @@ class DashboardTests(unittest.TestCase):
             initial = client.get(path, params=scope).json()
             self.assertTrue(initial["editable"])
             self.assertNotIn("keepalive_total_concurrency", initial["settings"])
-            settings = {**initial["settings"], "mode": "unconditional", "keepalive_concurrency": 96}
+            self.assertIsNone(initial["settings"]["keepalive_models"])
+            settings = {
+                **initial["settings"],
+                "mode": "unconditional",
+                "keepalive_concurrency": 96,
+                "keepalive_models": ["model-a", "model-c"],
+            }
             response = client.put(path, params=scope, json={**settings, "keepalive_total_concurrency": 1})
             self.assertEqual(response.json()["settings"], settings)
-            self.assertEqual(sessions.get(timeout=2), ("started", 96, True))
+            stop = assert_started("unconditional", 96, {"model-a", "model-c"})
             self.assertEqual(client.get(path).json()["settings"]["mode"], "off")
+            reordered = {**settings, "keepalive_models": ["model-c", "model-a", "model-c"]}
+            self.assertEqual(client.put(path, params=scope, json=reordered).json()["settings"], settings)
+            self.assertFalse(stop.is_set())
 
-            smaller = {**settings, "mode": "adaptive", "keepalive_concurrency": 32}
-            self.assertEqual(client.put(path, params=scope, json=smaller).status_code, 200)
+            smaller = {**settings, "mode": "adaptive", "keepalive_concurrency": 32, "keepalive_models": ["model-b"]}
+            legacy = {**smaller, "keepalive_model": "model-b"}
+            del legacy["keepalive_models"]
+            self.assertEqual(client.put(path, params=scope, json=legacy).json()["settings"], smaller)
             self.assertEqual(sessions.get(timeout=2), ("stopped", 96))
-            self.assertEqual(sessions.get(timeout=2), ("started", 32, False))
+            assert_started("adaptive", 32, {"model-b"})
             invalid = {**smaller, "keepalive_min_tokens": 100, "keepalive_max_tokens": 64}
             self.assertEqual(client.put(path, params=scope, json=invalid).status_code, 422)
             response = client.put(path, params=scope, json=settings, headers={"Origin": "http://other.test"})
@@ -310,9 +343,10 @@ class DashboardTests(unittest.TestCase):
             target.store.publish({"collected_at": 1, "by_model_stats": {}, "router_type": "nginx"})
             self.assertTrue(client.get(path, params=scope).json()["editable"])
             self.assertEqual(client.put(path, params=scope, json=settings).status_code, 403)
-            disabled = {**smaller, "mode": "off"}
-            response = client.put(path, params=scope, json=disabled)
+            disabled = {**smaller, "mode": "off", "keepalive_models": []}
+            response = client.put(path, params=scope, json={**disabled, "keepalive_model": "model-b"})
             self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["settings"], disabled)
             self.assertFalse(response.json()["editable"])
             self.assertEqual(sessions.get(timeout=2), ("stopped", 32))
         restarted = create_dashboard({"other": RouterTarget(other.config), "router & test": RouterTarget(target.config)})
@@ -330,7 +364,11 @@ class DashboardTests(unittest.TestCase):
             (first_store, "first-model", 2),
             (second_store, "second-model", 3),
         ]:
-            store.publish({"collected_at": at, "by_model_stats": {model: {"running": at}}})
+            store.publish({
+                "collected_at": at,
+                "by_model": {model: ["http://worker:4563"], "offline-model": [], "unknown": ["http://other:4563"]},
+                "by_model_stats": {model: {"running": at}},
+            })
         name = 'second & "quoted"'
         app = create_dashboard({"first": RouterTarget(first, first_store), name: RouterTarget(second, second_store)})
         with TestClient(app) as client:
@@ -345,6 +383,7 @@ class DashboardTests(unittest.TestCase):
                 client.get("/data", params={"router": name}).json()["by_model_stats"], {"second-model": {"running": 3}}
             )
             self.assertEqual(client.get("/history", params={"router": name}).json(), second_store.history())
+            self.assertEqual(client.get("/settings/keepalive", params={"router": name}).json()["models"], ["second-model"])
             html = client.get("/", params={"router": name}).text
             self.assertIn("collectionSeconds: 7", html)
             self.assertIn("historyWindowMinutes: 120", html)

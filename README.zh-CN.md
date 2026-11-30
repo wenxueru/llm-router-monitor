@@ -160,22 +160,31 @@ rmon http://router.example:2730 \
 
 ### 保活
 
-保活默认关闭。通过面板或启动参数选择模式。
+保活直接向 SGLang worker 发送模拟请求，默认关闭。可在 **设置 → 保活** 或启动时选择模式。
 
 | 模式 | 启动参数 | 调度行为 |
 | --- | --- | --- |
-| 自适应 | `--keepalive` | 按轮向空闲 worker 发保活。遇推理流量时取消，安静满 5 秒且 worker 空闲后恢复。 |
-| 无条件 | `--keepalive-unconditional` | 向已识别模型的 worker 持续发保活。请求成功后立即补位，有推理流量时照常运行。 |
+| 自适应 | `--keepalive` | 分轮向空闲 worker 发送请求。检测到推理流量时取消，等待 5 秒无推理流量且 worker 空闲后恢复。 |
+| 无条件 | `--keepalive-unconditional` | 每个请求成功后立即补位，失败则单独重试。有推理流量时照常运行。 |
+
+多 Router 配置中，设 `"keepalive": true` 启用自适应模式，或设 `"keepalive_unconditional": true` 启用无条件模式。
+
+#### 模型选择
+
+默认选择所有已识别模型。在 **设置 → 保活** 选择 **仅选中的模型** 后，可勾选当前有可用 worker 的模型。取消全部勾选即可暂停请求。
+
+启动时可重复传入 `--keepalive-model` 选择多个模型。
 
 ```bash
-rmon http://127.0.0.1:2730 --keepalive-unconditional
+rmon http://127.0.0.1:2730 --keepalive-unconditional \
+  --keepalive-model model-a --keepalive-model model-b
 ```
 
-- 命名 Router 可按目标设置 `"keepalive": true` 或 `"keepalive_unconditional": true`。
-- `--keepalive-concurrency` 设置单 worker 上限。3 个符合条件的 worker 各设 8 时，并发上限为 24。
-- Monitor 接受并忽略旧参数 `--keepalive-total-concurrency` 和 JSON 字段 `keepalive_total_concurrency`。
-- 自适应模式在 Router 指标缺失或 worker 观测过期时暂停。失败后按轮指数退避。
-- `/data` 的 `keepalive` 字段包含运行状态、在途数、发出数和取消数。
+多 Router 配置和 `PUT /settings/keepalive` 使用 `keepalive_models`。传入模型名列表指定模型，`null` 选择所有已识别模型，`[]` 停止发送请求。旧 JSON 字段 `keepalive_model` 和环境变量 `KEEPALIVE_MODEL` 均可指定单个模型。
+
+#### 参数调整
+
+自适应模式在 Router 指标缺失或 worker 观测过期时暂停。失败后按轮指数退避。`/data` 的 `keepalive` 字段记录运行状态、在途数、发出数和取消数。
 
 | 参数 | 默认值 | 用途 |
 | --- | --- | --- |
@@ -187,7 +196,9 @@ rmon http://127.0.0.1:2730 --keepalive-unconditional
 | `--keepalive-min-tokens` | `0` | 生成 token 下限，`0` 使用 worker 默认值 |
 | `--keepalive-max-tokens` | `64` | 生成预算上限，随机预算的下界为上限四分之一与生成下限的较大值 |
 
-随机长度和预算下界向下取整，且至少为 1。用 `--keepalive-model` 指定保活模型。
+并发上限按 worker 计算。使用默认值 8 时，3 个符合条件的 worker 最多同时处理 24 个请求。Monitor 接受并忽略旧参数 `--keepalive-total-concurrency` 和 JSON 字段 `keepalive_total_concurrency`。
+
+随机长度和预算下界向下取整，最小为 1。
 
 ### 注册清理
 

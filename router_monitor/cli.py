@@ -1,5 +1,6 @@
 """Monitor command-line options and configuration assembly."""
 
+from os import getenv
 from pathlib import Path
 from typing import Annotated
 
@@ -96,9 +97,9 @@ def monitor(
         ),
     ] = 1800,
     keepalive_model: Annotated[
-        str,
-        typer.Option(envvar="KEEPALIVE_MODEL", help="Limit keepalive to one model.", rich_help_panel="Keepalive tuning"),
-    ] = "",
+        list[str] | None,
+        typer.Option(help="Model to keep alive. Repeat to select multiple models.", rich_help_panel="Keepalive tuning"),
+    ] = None,
     keepalive_interval: Annotated[
         float,
         typer.Option(
@@ -191,6 +192,7 @@ def monitor(
         except (OSError, ValueError) as error:
             raise typer.BadParameter(str(error), param_hint="--router-config") from error
     else:
+        models = keepalive_model or [getenv("KEEPALIVE_MODEL", "")]
         try:
             config = MonitorConfig(
                 host=host,
@@ -210,7 +212,7 @@ def monitor(
                 keepalive_unconditional=keepalive_unconditional,
                 auto_unregister=auto_unregister,
                 unregister_unavailable_after=unregister_unavailable_after,
-                keepalive_model=keepalive_model,
+                keepalive_models=frozenset(model for model in models if model) or None,
                 keepalive_interval=keepalive_interval,
                 keepalive_max_interval=keepalive_max_interval,
                 keepalive_traffic_poll_interval=keepalive_traffic_poll_interval,

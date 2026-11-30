@@ -83,6 +83,7 @@ class Element {
   getAttribute(key) { return this.attrs[key] ?? null; }
   removeAttribute(key) { delete this.attrs[key]; }
   checkValidity() { const n = Number(this.value); return this.value !== '' && Number.isFinite(n) && n >= Number(this.attrs.min ?? '-Infinity') && n <= Number(this.attrs.max ?? 'Infinity'); }
+  append(...children) { this.children.push(...children); }
   replaceChildren(...options) { this.options = options; this.children = options; this.value = options[0]?.value ?? ''; }
   showModal() { this.open = true; }
   close() { this.open = false; this.trigger('close'); }
@@ -252,8 +253,8 @@ assert.deepEqual(Object.keys(context).sort(), initialGlobals);
 
     def test_settings_load_and_apply_keepalive(self):
         self.evaluate(r"""
-fixture.keepalive = {editable: true, supported: true, models: ['model-a'], settings: {
-  mode: 'adaptive', keepalive_model: '', keepalive_interval: 2, keepalive_max_interval: 60,
+fixture.keepalive = {editable: true, supported: true, models: ['model-a', 'model-b', 'model-c'], settings: {
+  mode: 'adaptive', keepalive_models: ['model-a', 'offline-model'], keepalive_interval: 2, keepalive_max_interval: 60,
   keepalive_traffic_poll_interval: 0.25, keepalive_min_tokens: 0, keepalive_max_tokens: 4096,
   keepalive_concurrency: 48, keepalive_prompt_words: 4096,
 }};
@@ -266,15 +267,22 @@ assert.equal($('display-settings').hidden, true);
 assert.equal($('save-keepalive').disabled, false);
 assert.equal($('keepalive-interval-label').textContent, 'Round interval (s)');
 assert.equal($('keepalive-traffic-setting').hidden, false);
-assert.equal($('keepalive-models').hidden, true);
-$('keepalive-model-toggle').trigger('click');
-assert.equal($('keepalive-models').hidden, false);
-const options = $('keepalive-models').children;
-assert.equal(options[0].textContent, 'All known models');
-assert.equal(options[1].textContent, 'model-a');
-options[1].trigger('click');
-assert.equal($('keepalive-models').hidden, true);
-assert.equal($('keepalive-model').value, 'model-a');
+const scope = $('keepalive-model-scope');
+const models = $('keepalive-model-picker');
+const model = name => $('keepalive-models').children.find(label => label.children[1].textContent === name).children[0];
+const blocksEscape = () => {
+  let blocked = false;
+  $('settings').trigger('cancel', {preventDefault() { blocked = true; }});
+  return blocked;
+};
+assert.equal(scope.value, 'selected');
+assert.equal(models.hidden, false);
+assert.deepEqual($('keepalive-models').children.map(label => label.children[1].textContent), ['model-a', 'model-b', 'model-c']);
+assert.equal(model('model-a').type, 'checkbox');
+assert.equal(model('model-a').checked, true);
+assert.equal(blocksEscape(), false);
+model('model-c').checked = true;
+assert.equal(blocksEscape(), true);
 $('keepalive-mode').value = 'unconditional';
 $('keepalive-mode').trigger('change');
 assert.match($('keepalive-mode-note').textContent, /during inference/);
@@ -288,14 +296,10 @@ field('keepalive_concurrency').value = '128';
 await tick();
 $('settings').trigger('click');
 assert.equal($('settings').open, true);
-let cancelled = false;
-const cancel = {preventDefault() { cancelled = true; }};
-$('settings').trigger('cancel', cancel);
-assert.equal(cancelled, true);
 $('show-display-settings').trigger('click');
 await $('show-keepalive-settings').trigger('click');
 assert.equal(field('keepalive_concurrency').value, '128');
-assert.equal($('keepalive-model').value, 'model-a');
+assert.equal(model('model-a').checked, true);
 assert.equal(fixture.requests.filter(path => path === '/settings/keepalive').length, 1);
 field('keepalive_min_tokens').value = '5000';
 await $('keepalive-settings').trigger('submit');
@@ -304,17 +308,33 @@ assert.match($('keepalive-feedback').textContent, /Minimum tokens/);
 field('keepalive_min_tokens').value = '1024';
 await $('keepalive-settings').trigger('submit');
 assert.equal(fixture.keepalive.settings.mode, 'unconditional');
-assert.equal(fixture.keepalive.settings.keepalive_model, 'model-a');
+assert.deepEqual(fixture.keepalive.settings.keepalive_models, ['model-a', 'model-c']);
 assert.equal(fixture.keepalive.settings.keepalive_concurrency, 128);
 assert.equal(fixture.keepalive.settings.keepalive_traffic_poll_interval, 0.25);
 assert.equal($('keepalive-feedback').textContent, 'Saved for this Router.');
 assert.equal($('settings').open, true);
-cancelled = false;
-$('settings').trigger('cancel', cancel);
-assert.equal(cancelled, false);
+assert.equal(blocksEscape(), false);
+for (const name of fixture.keepalive.settings.keepalive_models) model(name).checked = false;
+await $('keepalive-settings').trigger('submit');
+assert.deepEqual(fixture.keepalive.settings.keepalive_models, []);
+scope.value = 'all';
+scope.trigger('change');
+await $('keepalive-settings').trigger('submit');
+assert.equal(fixture.keepalive.settings.keepalive_models, null);
 $('settings-close').trigger('click');
 assert.equal($('settings').open, false);
 assert.equal($('settings-toggle').focused, true);
+
+fixture.keepalive.models = [];
+fixture.keepalive.settings.keepalive_models = ['offline-model'];
+$('settings-toggle').trigger('click');
+await $('show-keepalive-settings').trigger('click');
+assert.equal($('keepalive-models').hidden, true);
+assert.equal($('keepalive-models-empty').hidden, false);
+field('keepalive_concurrency').value = '16';
+await $('keepalive-settings').trigger('submit');
+assert.equal(fixture.keepalive.settings.keepalive_concurrency, 16);
+assert.deepEqual(fixture.keepalive.settings.keepalive_models, ['offline-model']);
 """)
 
     def test_filters_expansion_and_language_changes_preserve_user_state(self):

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_serializer, model_validator
 from typing_extensions import Required, TypedDict
 
 
@@ -45,7 +45,7 @@ class MonitorConfig:
     keepalive_unconditional: bool = False
     auto_unregister: bool = False
     unregister_unavailable_after: float = 1800
-    keepalive_model: str = ""
+    keepalive_models: frozenset[str] | None = None
     keepalive_interval: float = 5.0
     keepalive_max_interval: float = 60.0
     keepalive_traffic_poll_interval: float = 1.0
@@ -114,13 +114,15 @@ Port = Annotated[int, Field(ge=1, le=65535)]
 Interval = Annotated[float, Field(ge=0.1)]
 PositiveInt = Annotated[int, Field(ge=1)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
+# Model selection ignores ordering and duplicates. None selects every known model.
+ModelSelection = Annotated[frozenset[str], Field(strict=False)] | None
 
 
 class KeepaliveSettings(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
 
     mode: Literal["off", "adaptive", "unconditional"]
-    keepalive_model: str
+    keepalive_models: ModelSelection
     keepalive_interval: Interval
     keepalive_max_interval: Interval
     keepalive_traffic_poll_interval: Interval
@@ -129,12 +131,20 @@ class KeepaliveSettings(BaseModel):
     keepalive_concurrency: PositiveInt
     keepalive_prompt_words: PositiveInt
 
+    @field_serializer("keepalive_models", when_used="json")
+    def serialize_models(self, models: frozenset[str] | None) -> list[str] | None:
+        return None if models is None else sorted(models)
+
     @model_validator(mode="before")
     @classmethod
-    def drop_legacy_total_concurrency(cls, values: object) -> object:
-        if isinstance(values, dict) and "keepalive_total_concurrency" in values:
-            values = values.copy()
-            values.pop("keepalive_total_concurrency")
+    def migrate_legacy_settings(cls, values: object) -> object:
+        if not isinstance(values, dict) or ("keepalive_model" not in values and "keepalive_total_concurrency" not in values):
+            return values
+        values = values.copy()
+        values.pop("keepalive_total_concurrency", None)
+        if "keepalive_model" in values:
+            model = values.pop("keepalive_model")
+            values.setdefault("keepalive_models", None if model == "" else [model])
         return values
 
     @classmethod
@@ -165,6 +175,7 @@ class _RouterOptions(TypedDict, total=False):
     auto_unregister: bool
     unregister_unavailable_after: Annotated[float, Field(ge=0)]
     keepalive_model: str
+    keepalive_models: ModelSelection
     keepalive_interval: Interval
     keepalive_max_interval: Interval
     keepalive_traffic_poll_interval: Interval
@@ -184,6 +195,8 @@ def load_router_configs(path: Path, *, history_window: float, web_port: int) -> 
     configs = {}
     for name, settings in entries.items():
         worker_urls = tuple(url.rstrip("/") for url in settings.pop("worker_urls", ()))
+        if model := settings.pop("keepalive_model", ""):
+            settings.setdefault("keepalive_models", frozenset((model,)))
         settings.pop("keepalive_total_concurrency", None)
         settings.setdefault("unregister_unavailable_after", 0)
         try:
