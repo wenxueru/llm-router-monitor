@@ -222,4 +222,9 @@ ruff format --check router_monitor tests
 python -m build
 ```
 
-Build outputs are written to `dist/`. Install a wheel with `python -m pip install dist/llm_router_monitor-0.0.3-py3-none-any.whl`.
+The build writes the wheel and source archive to `dist/`.
+
+## License
+
+LLM Router Monitor uses the [Apache License 2.0](https://github.com/wenxueru/llm-router-monitor/blob/main/LICENSE).
+The dashboard bundles Apache ECharts (Apache-2.0), d3 and ZRender (BSD-3-Clause), and tslib (0BSD).
