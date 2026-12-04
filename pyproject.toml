@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-router-monitor"
-version = "0.0.3"
+version = "0.1.1"
 description = "Multi-Router monitoring dashboard with automatic detection and SGLang worker maintenance"
 readme = "README.md"
 license = "Apache-2.0 AND BSD-3-Clause AND 0BSD"
