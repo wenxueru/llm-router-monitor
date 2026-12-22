@@ -102,6 +102,9 @@ rmon http://127.0.0.1:8080 \
 
 ## Reading the dashboard
 
+- Switch Routers in the upper right. For more than three Routers or long names, open the current Router’s menu. Hover over the update time to see the snapshot age.
+- Click a model name to show or hide its workers. Filters narrow the list of workers without changing model totals. Queue time and KV/SWA show the highest observed values. Hover over a dotted underline to see how many workers reported that metric.
+- Drag a chart title to reorder it. Drag the lower-right corner to resize all charts and fit the column count to the available width. Double-click the corner to reset the width. The browser remembers the layout and collapsed models.
 - Charts include models with observations in the selected window, including zeros. Zoom is synchronized across charts. Select a legend entry to toggle a model.
 - TTFT and ITL charts connect valid observations. Other charts use dashed lines across missing intervals of up to 30 seconds. Lines break during collection outages or model unavailability.
 - Select × to dismiss the current warning. It returns when the warning changes, the condition recurs, or the page reloads.

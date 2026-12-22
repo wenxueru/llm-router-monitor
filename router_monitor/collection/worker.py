@@ -22,6 +22,19 @@ from .metrics import (
 logger = logging.getLogger(__name__)
 
 
+# Dashboard field, Prometheus gauge, scale, and reduction across DP ranks.
+_RANK_GAUGES = (
+    ("running", "sglang:num_running_reqs", 1, sum),
+    ("waiting", "sglang:num_queue_reqs", 1, sum),
+    ("gen_tps", "sglang:gen_throughput", 1, sum),
+    ("kv_pct", "sglang:token_usage", 100, max),
+    ("spec_accept_len", "sglang:spec_accept_length", 1, lambda values: sum(values) / len(values)),
+    ("swa_pct", "sglang:swa_token_usage", 100, max),
+    ("queue_latency_s", "sglang:avg_request_queue_latency", 1, max),
+    ("batch_hit_pct", "sglang:cache_hit_rate", 100, None),
+)
+
+
 class WorkerMetricsCollector:
     def __init__(self, interval: float, api_key: str = "", *, transport: httpx.BaseTransport | None = None):
         self._pool = ThreadPoolExecutor(max_workers=8)
@@ -57,29 +70,50 @@ class WorkerMetricsCollector:
 
     def parse_detail(self, base_url: str, samples: list[dict], engine: str) -> dict:
         samples = normalize_inference(samples, engine)
-        per_rank: dict[str, dict] = defaultdict(dict)
-        for name, metric, scale in [
-            ("running", "sglang:num_running_reqs", 1),
-            ("gen_tps", "sglang:gen_throughput", 1),
-            ("waiting", "sglang:num_queue_reqs", 1),
-            ("kv_pct", "sglang:token_usage", 100),
-            ("batch_hit_pct", "sglang:cache_hit_rate", 100),
-            ("spec_accept_len", "sglang:spec_accept_length", 1),
-            ("swa_pct", "sglang:swa_token_usage", 100),
-            ("queue_latency_s", "sglang:avg_request_queue_latency", 1),
-        ]:
-            for rank, value in gauge_values(metric, samples).items():
-                if value >= 0 and (name not in {"kv_pct", "swa_pct", "batch_hit_pct"} or value <= 1):
-                    per_rank[rank][name] = value * scale
-        for rank, metrics in per_rank.items():
-            if "gen_tps" in metrics:
-                metrics["gen_tps"] = self._throughput.observe(f"{base_url}@{rank}", metrics["gen_tps"])
+        by_name = defaultdict(list)
+        for sample in samples:
+            if sample["name"].startswith("sglang:"):
+                by_name[sample["name"]].append(sample)
 
         detail: dict = {
-            "metrics_ok": any(s["name"].startswith("sglang:") for s in samples),
+            "metrics_ok": bool(by_name),
             "counter_window": self._counter_window.observe(base_url, samples),
             "endpoint_errors": {},
         }
+        window = detail["counter_window"]
+        if "gen_tps" in window:
+            detail["gen_tps"] = self._throughput.observe(base_url, window["gen_tps"])
+        if "sglang:cached_tokens_total" in by_name:
+            cached = sum(s["value"] for s in by_name["sglang:cached_tokens_total"])
+            prompt = sum(s["value"] for s in by_name.get("sglang:prompt_tokens_total", ()))
+            hit_tokens = self._hit_token_window.observe(base_url, cached, prompt)
+            if hit_tokens is not None:
+                detail["hit_cached_tokens"], detail["hit_prompt_tokens"] = hit_tokens
+                detail["hit_pct"] = hit_tokens[0] / hit_tokens[1] * 100
+
+        ttft = histogram_quantile(samples, "time_to_first_token_seconds", 0.5)
+        if ttft is not None:
+            detail["ttft_p50_ms"] = ttft * 1000
+
+        # Rank gauges take precedence over rates inferred from token counters.
+        self._add_rank_metrics(base_url, engine, by_name, detail)
+        if "success_pct" in window:
+            detail["success_pct"] = window["success_pct"]
+        return detail
+
+    def _add_rank_metrics(self, base_url: str, engine: str, by_name: dict[str, list[dict]], detail: dict) -> None:
+        per_rank: dict[str, dict] = defaultdict(dict)
+        for name, metric, scale, _ in _RANK_GAUGES:
+            if metric not in by_name:
+                continue
+            maximum = 1 if scale == 100 else math.inf
+            for rank, value in gauge_values(metric, by_name[metric]).items():
+                if not 0 <= value <= maximum:
+                    continue
+                if name == "gen_tps":
+                    value = self._throughput.observe(f"{base_url}@{rank}", value)
+                per_rank[rank][name] = value * scale
+
         # Health gauges may be labelled by TP/PP rather than DP. Reduce the
         # original samples so distinct series never overwrite the implicit rank 0.
         for key, metric, reducer, scale, maximum in [
@@ -88,8 +122,8 @@ class WorkerMetricsCollector:
         ]:
             observed = [
                 sample
-                for sample in samples
-                if sample["name"] == metric and sample["value"] >= 0 and (maximum is None or sample["value"] <= maximum)
+                for sample in by_name.get(metric, ())
+                if sample["value"] >= 0 and (maximum is None or sample["value"] <= maximum)
             ]
             if observed:
                 detail[key] = reducer(sample["value"] for sample in observed) * scale
@@ -99,34 +133,10 @@ class WorkerMetricsCollector:
                     value = sample["value"] * scale
                     per_rank[rank][key] = reducer(per_rank[rank].get(key, value), value)
 
-        window = detail["counter_window"]
-        if "gen_tps" in window:
-            detail["gen_tps"] = self._throughput.observe(base_url, window["gen_tps"])
-        if "success_pct" in window:
-            detail["success_pct"] = window["success_pct"]
-
-        cached = sum(sample["value"] for sample in samples if sample["name"] == "sglang:cached_tokens_total")
-        prompt = sum(sample["value"] for sample in samples if sample["name"] == "sglang:prompt_tokens_total")
-        has_cache = any(s["name"] == "sglang:cached_tokens_total" for s in samples)
-        hit_tokens = self._hit_token_window.observe(base_url, cached, prompt) if has_cache else None
-        if hit_tokens is not None:
-            detail["hit_cached_tokens"], detail["hit_prompt_tokens"] = hit_tokens
-            detail["hit_pct"] = hit_tokens[0] / hit_tokens[1] * 100
-
-        ttft = histogram_quantile(samples, "time_to_first_token_seconds", 0.5)
-        if ttft is not None:
-            detail["ttft_p50_ms"] = ttft * 1000
-
         ranks = sorted(per_rank, key=lambda rank: (0, int(rank)) if rank.isdecimal() else (1, rank))
-        for name, aggregate in [
-            ("running", sum),
-            ("waiting", sum),
-            ("gen_tps", sum),
-            ("kv_pct", max),
-            ("spec_accept_len", lambda values: sum(values) / len(values)),
-            ("swa_pct", max),
-            ("queue_latency_s", max),
-        ]:
+        for name, _, _, aggregate in _RANK_GAUGES:
+            if aggregate is None:
+                continue
             values = [per_rank[rank][name] for rank in ranks if name in per_rank[rank]]
             if values:
                 detail[name] = aggregate(values)
@@ -137,7 +147,6 @@ class WorkerMetricsCollector:
         if len(hit_ranks) > 1 and any(value is not None for value in hit_ranks):
             detail["hit_ranks"] = hit_ranks
         detail["dp_metrics"] = [{"rank": rank, **per_rank[rank]} for rank in ranks] if engine in {"sglang", "vllm"} else []
-        return detail
 
     def _fetch_loads(self, base_url: str) -> dict:
         """Keep incomplete or invalid DP load coverage separate from metric values."""

@@ -387,7 +387,8 @@ class DashboardTests(unittest.TestCase):
             html = client.get("/", params={"router": name}).text
             self.assertIn("collectionSeconds: 7", html)
             self.assertIn("historyWindowMinutes: 120", html)
-            self.assertIn('value="second &amp; &#34;quoted&#34;" selected', html)
+            self.assertIn('href="?router=second%20%26%20%22quoted%22"', html)
+            self.assertIn('aria-current="page">second &amp; &#34;quoted&#34;</a>', html)
             for route in ("/", "/data", "/history"):
                 self.assertEqual(client.get(route, params={"router": "missing"}).status_code, 404)
 

@@ -8,7 +8,7 @@ from datetime import datetime
 
 from ..config import MonitorConfig
 from ..maintenance.registration import AutoUnregister
-from .sources import RouterSource, request_metric, worker_host
+from .sources import DIALECTS, Registry, RouterSource, worker_host
 from .summary import summarize_workers
 from .worker import WorkerMetricsCollector
 
@@ -28,37 +28,32 @@ class RouterCollector:
         self._registration = None
         self._previous_requests = None
 
-    def _router_stats(self, samples: list[dict], active: dict, kind: str):
+    def _request_rate(self, samples: list[dict], kind: str) -> float | None:
         now = time.monotonic()
-        metric = request_metric(kind)
+        metric = DIALECTS[kind].requests
         if kind == "nginx" and not any(s["name"] == metric for s in samples):
             metric = "nginxplus_http_requests_total"
         requests = {tuple(sorted(s["labels"].items())): s["value"] for s in samples if s["name"] == metric}
         previous = self._previous_requests
         self._previous_requests = (now, kind, requests)
-        rps = None
-        if (
-            previous
-            and 0 < now - previous[0] <= 60
-            and previous[1] == kind
-            and requests
-            and requests.keys() == previous[2].keys()
-        ):
-            deltas = [value - previous[2][key] for key, value in requests.items()]
-            if min(deltas) >= 0:
-                rps = sum(deltas) / (now - previous[0])
+        if not previous or not requests:
+            return None
+        last_time, last_kind, last_counts = previous
+        elapsed = now - last_time
+        if last_kind != kind or not 0 < elapsed <= 60 or requests.keys() != last_counts.keys():
+            return None
+        deltas = [value - last_counts[key] for key, value in requests.items()]
+        return sum(deltas) / elapsed if min(deltas) >= 0 else None
+
+    def _router_stats(self, samples: list[dict], active: dict, kind: str):
+        rps = self._request_rate(samples, kind)
+        dialect = DIALECTS[kind]
         age = {
             f"{sample['labels']['gt']}~{sample['labels']['le']}s": int(sample["value"])
             for sample in samples
             if sample["name"] == "smg_http_inflight_request_age_count"
         }
-        inflight_metric = {
-            "litellm": "litellm_in_flight_requests",
-            "dynamo": "dynamo_frontend_active_requests",
-            "envoy": "envoy_http_downstream_rq_active",
-            "ray": "ray_serve_num_ongoing_http_requests",
-        }.get(kind)
-        inflight = [s["value"] for s in samples if s["name"] == inflight_metric]
+        inflight = [s["value"] for s in samples if s["name"] == dialect.inflight] if dialect.inflight else []
         total = None
         if age:
             total = sum(age.values())
@@ -96,16 +91,7 @@ class RouterCollector:
         # Registry fallback labels metrics without proving a serving-model mismatch.
         return by_model, observed
 
-    def collect(self) -> dict:
-        prometheus_future = self._io_pool.submit(self._source.read_metrics)
-        registry_future = self._io_pool.submit(self._source.read_workers)
-        samples, raw_registry = prometheus_future.result(), registry_future.result()
-        registry = self._source.registry(raw_registry, samples)
-        active = defaultdict(float)
-        for worker in registry.workers:
-            if worker.get("load") is not None:
-                active[worker_host(worker["url"])] += worker["load"]
-        by_model, observed_models = self._group_by_model(registry.workers, registry.kind)
+    def _reconcile_registrations(self, registry: Registry, observed_models: dict[str, str]) -> None:
         if registry.kind == "sglang" and registry.available:
             if self._registration is None and (self.config.auto_unregister or self.config.unregister_unavailable_after > 0):
                 self._registration = AutoUnregister(
@@ -118,6 +104,8 @@ class RouterCollector:
                 self._registration.reconcile([w for w in registry.workers if w.get("managed", True)], observed_models)
         elif self._registration is not None:
             self._registration.reconcile([], {})
+
+    def _collect_details(self, registry: Registry, by_model: dict[str, list[str]]) -> dict:
         targets = [url for urls in by_model.values() for url in urls if url not in registry.metrics]
         details = self._worker_metrics.collect(targets)
         for url, deployment_samples in registry.metrics.items():
@@ -129,25 +117,27 @@ class RouterCollector:
                 model, url = worker.get("model_id"), worker["url"]
                 if model and url in registry.metrics and url not in by_model[model]:
                     by_model[model].append(url)
+        return details
+
+    def collect(self) -> dict:
+        prometheus_future = self._io_pool.submit(self._source.read_metrics)
+        registry_future = self._io_pool.submit(self._source.read_workers)
+        samples, raw_registry = prometheus_future.result(), registry_future.result()
+        registry = self._source.registry(raw_registry, samples)
+        active = defaultdict(float)
+        for worker in registry.workers:
+            if worker.get("load") is not None:
+                active[worker_host(worker["url"])] += worker["load"]
+        by_model, observed_models = self._group_by_model(registry.workers, registry.kind)
+        self._reconcile_registrations(registry, observed_models)
+        details = self._collect_details(registry, by_model)
         rps, age, total_active = self._router_stats(samples, active, registry.kind)
         snapshot = {
             "collected_at": time.time(),
             "registry_ok": registry.available,
             "router_type": registry.kind,
             "registry_scope": registry.scope,
-            "router_label": {
-                "sglang": "SGLang",
-                "vllm": "vLLM",
-                "litellm": "LiteLLM",
-                "envoy": "Envoy",
-                "nginx": "NGINX",
-                "haproxy": "HAProxy",
-                "traefik": "Traefik",
-                "kong": "Kong",
-                "ray": "Ray Serve",
-                "dynamo": "Dynamo",
-                "generic": "Unidentified Router",
-            }[registry.kind],
+            "router_label": DIALECTS[registry.kind].label,
             "capabilities": {
                 "unregister": registry.kind == "sglang",
                 "discovery": registry.kind in {"sglang", "vllm", "litellm", "dynamo", "envoy"}

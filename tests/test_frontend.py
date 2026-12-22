@@ -56,6 +56,7 @@ const elements = new Map();
 class Element {
   constructor(attrs = {}, options = []) {
     this.attrs = attrs;
+    this.id = attrs.id;
     this.dataset = Object.fromEntries(Object.entries(attrs)
       .filter(([key]) => key.startsWith('data-'))
       .map(([key, value]) => [key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase()), value]));
@@ -73,7 +74,7 @@ class Element {
     this.children = [];
     for (const tag of html.matchAll(/<[^/!][^>]*>/g)) {
       const attrs = Object.fromEntries([...tag[0].matchAll(/([\w-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]));
-      if (attrs.id || attrs['data-worker']) this.children.push(new Element(attrs));
+      if (attrs.id || attrs['data-worker'] || attrs['data-model-toggle']) this.children.push(new Element(attrs));
     }
   }
   get innerHTML() { return this.html; }
@@ -87,7 +88,7 @@ class Element {
   replaceChildren(...options) { this.options = options; this.children = options; this.value = options[0]?.value ?? ''; }
   showModal() { this.open = true; }
   close() { this.open = false; this.trigger('close'); }
-  focus() { this.focused = true; }
+  focus() { document.activeElement = this; this.focused = true; }
 }
 const staticElements = input.elements.map(item => new Element(item.attrs, item.options));
 const allElements = () => [...staticElements, ...staticElements.flatMap(element => element.children)];
@@ -116,7 +117,8 @@ const fixture = {
         unhealthy_workers: 0, health_missing_workers: 0, success_pct: 100, hit_pct: 20, batch_hit_min_pct: 10},
       b: {workers: 2, tps: 1000, running: 2, waiting: 3, ttft_mean_ms: 8, itl_ms: 2,
         prefill_tokens: 300, retract_rate: 0.5, abort_rate: 1, kv_pct: 70, swa_pct: 50,
-        unhealthy_workers: 1, health_missing_workers: 1, success_pct: 80, hit_pct: 80, batch_hit_min_pct: 20},
+        healthy_workers: 0, unhealthy_workers: 2, unknown_workers: 0, health_missing_workers: 1,
+        success_pct: 80, hit_pct: 80, batch_hit_min_pct: 20},
     },
     worker_rows: [
       {url: 'http://healthy:4563', model: 'a', status: 'healthy', metrics_ok: true, healthy_ranks: 8, ranks: 8},
@@ -135,7 +137,7 @@ const timers = new Map();
 const context = {
   document, matchMedia: () => media,
   ResizeObserver: class { observe() {} },
-  getComputedStyle: () => ({getPropertyValue: key => {
+  getComputedStyle: () => ({columnGap: '12px', getPropertyValue: key => {
     const light = root.dataset.theme === 'light';
     return ({
       '--text': light ? '#23364b' : '#e2eaf3', '--muted': light ? '#66788c' : '#93a4ba',
@@ -189,8 +191,8 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   await flush();
   const $ = id => elements.get(id);
   const workerButton = url => allElements().find(element => element.dataset.worker === encodeURIComponent(url));
-  const tick = async () => {
-    const [id, timer] = [...timers].find(([, timer]) => timer.delay === Number($('interval').value) * 1000);
+  const tick = async (delay = Number($('interval').value) * 1000) => {
+    const [id, timer] = [...timers].find(([, timer]) => timer.delay === delay);
     timers.delete(id);
     await timer.callback();
   };
@@ -203,21 +205,26 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed to exercise the dashboard")
 class DashboardTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
+    @staticmethod
+    def render_dashboard(name):
         config = MonitorConfig(host="router", interval=2, history_window=5)
-        app = create_dashboard({"": RouterTarget(config)})
+        app = create_dashboard({name: RouterTarget(config)})
         with TestClient(app) as client:
             response = client.get("/")
             response.raise_for_status()
-            cls.dashboard = DashboardParser(response.text)
+            return DashboardParser(response.text)
 
-    def evaluate(self, assertions, *, stored=None, blocked=False, dark=False):
+    @classmethod
+    def setUpClass(cls):
+        cls.dashboard = cls.render_dashboard("")
+
+    def evaluate(self, assertions, *, stored=None, blocked=False, dark=False, router=""):
+        dashboard = self.render_dashboard(router) if router else self.dashboard
         result = subprocess.run(
             ["node", "-e", HARNESS.replace("ASSERTIONS", assertions)],
             input=json.dumps({
-                "elements": self.dashboard.elements,
-                "scripts": self.dashboard.scripts,
+                "elements": dashboard.elements,
+                "scripts": dashboard.scripts,
                 "stored": stored or {},
                 "blocked": blocked,
                 "dark": dark,
@@ -238,6 +245,8 @@ media.matches = false;
 media.handler();
 assert.equal(root.dataset.theme, {"dark" if theme == "dark" else "light"!r});
 assert.equal($('status').textContent, '实时');
+assert.equal($('updated').textContent, '12:00:00');
+assert.match($('updated').title, /更新于 12:00:00 · 快照距今 0 秒/);
 assert.match($('interval').title, /采集间隔 2 秒/);
 assert.deepEqual(Object.keys(context).sort(), initialGlobals);
 """,
@@ -345,29 +354,36 @@ assert.doesNotMatch($('worker-rows').innerHTML, /unavailable:4563/);
 assert.equal($('unhealthy-rows').hidden, true);
 const groups = $('worker-rows').innerHTML.split('<tr class="worker-model">').slice(1);
 assert.equal(groups.length, 2);
-assert.match(groups[0], />a<span class="muted">1 workers/);
+assert.match(groups[0], />a<\/span>[\s\S]*>1\/1<\/span>/);
 assert.match(groups[0], /healthy:4563/);
 assert.doesNotMatch(groups[0], /warning:4563/);
-assert.match(groups[1], />b<span class="muted">1 workers/);
+assert.match(groups[1], />b<\/span>[\s\S]*>0\/2<\/span>/);
 assert.match(groups[1], /warning:4563/);
+// Registry-only models can have workers without a corresponding chart series.
+delete fixture.snapshot.by_model_stats.a;
 fixture.snapshot.worker_rows.push({...fixture.snapshot.worker_rows[0], url: 'http://another:4563'});
 await tick();
 const modelA = () => $('worker-rows').innerHTML.split('<tr class="worker-model">')[1];
-assert.match(modelA(), />a<span class="muted">2 workers/);
+assert.match(modelA(), />a<\/span>[\s\S]*>2\/2<\/span>/);
 assert.ok(modelA().indexOf('another:4563') < modelA().indexOf('healthy:4563'));
 allElements().find(element => element.dataset.key === 'url').trigger('click');
 assert.ok(modelA().indexOf('healthy:4563') < modelA().indexOf('another:4563'));
 assert.doesNotMatch(modelA(), /warning:4563/);
+$('unhealthy-toggle').focus();
 $('unhealthy-toggle').trigger('click');
-assert.match($('unhealthy-rows').innerHTML, />b<span class="muted">1 workers/);
+assert.equal(document.activeElement, $('unhealthy-toggle'));
+assert.match($('unhealthy-rows').innerHTML, />b<\/td>/);
 assert.match($('unhealthy-rows').innerHTML, /unavailable:4563/);
+workerButton('http://warning:4563').focus();
 workerButton('http://warning:4563').trigger('click');
+await tick();
+assert.equal(document.activeElement, workerButton('http://warning:4563'));
 assert.match($('worker-rows').innerHTML, /Request success 70%/);
 $('model').value = 'b'; $('model').trigger('change');
 $('language').value = 'zh-CN'; $('language').trigger('change');
 assert.equal($('model').value, 'b');
 assert.equal($('worker-rows').innerHTML.split('<tr class="worker-model">').length, 2);
-assert.match($('worker-rows').innerHTML, />b<span class="muted">1 个 worker/);
+assert.match($('worker-rows').innerHTML, />b<\/span>[\s\S]*>总计<\/span>[\s\S]*>0\/2<\/span>/);
 assert.equal($('status').textContent, '实时');
 assert.equal($('unhealthy-rows').hidden, false);
 assert.match($('worker-rows').innerHTML, /请求成功率 70%/);
@@ -380,6 +396,69 @@ $('search').value = 'missing'; $('search').trigger('input');
 assert.match($('worker-rows').innerHTML, /无匹配项/);
 assert.equal($('unhealthy-group').hidden, true);
 """)
+
+    def test_collapsed_model_keeps_live_totals_and_independent_worker_state(self):
+        self.evaluate(r"""
+const toggle = model => allElements().find(e => e.dataset.modelToggle === model);
+const html = () => $('worker-rows').innerHTML;
+fixture.snapshot.worker_rows[1].queue_latency_s = 1.25;
+fixture.snapshot.worker_rows[1].counter_window.retract_delta = 3;
+fixture.snapshot.worker_rows[2].queue_latency_s = 2.5;
+fixture.snapshot.worker_rows[2].counter_window = {retract_delta: 4};
+await tick();
+workerButton('http://warning:4563').trigger('click');
+$('unhealthy-toggle').trigger('click');
+toggle('b').trigger('click');
+assert.equal(toggle('b').getAttribute('aria-expanded'), 'false');
+assert.equal(toggle('a').getAttribute('aria-expanded'), 'true');
+assert.match(html(), /healthy:4563/);
+assert.doesNotMatch(html(), /warning:4563|Request success/);
+assert.doesNotMatch($('unhealthy-rows').innerHTML, /unavailable:4563/);
+assert.match(html(), />1,000<\/td>/);
+assert.match(html(), />2.5<\/td>/);
+assert.match(html(), />7<\/td>/);
+assert.deepEqual(JSON.parse(stored['router-monitor-collapsed:']), ['b']);
+fixture.snapshot.by_model_stats.b.tps = 2400;
+fixture.snapshot.by_model_stats.b.coverage = {waiting: 1, gen_tps: 2};
+fixture.snapshot.by_model_stats.b.waiting = 0;
+delete fixture.snapshot.worker_rows[2].counter_window;
+await tick();
+assert.match(html(), /title="1\/2 observed">0<\/span>/);
+assert.match(html(), /title="1\/2 observed">3<\/span>/);
+assert.match(html(), />2,400<\/td>/);
+assert.doesNotMatch(html(), /warning:4563/);
+$('search').value = 'warning'; $('search').trigger('input');
+assert.match(html(), />0\/2<\/span>/);
+assert.match(html(), />2,400<\/td>/);
+assert.doesNotMatch(html(), /healthy:4563/);
+toggle('b').trigger('click');
+assert.match(html(), /Request success 70%/);
+""")
+
+    def test_restored_model_and_trend_preferences(self):
+        self.evaluate(
+            r"""
+assert.doesNotMatch($('worker-rows').innerHTML, /healthy:4563/);
+assert.match($('worker-rows').innerHTML, /warning:4563/);
+const order = [...$('trends').innerHTML.matchAll(/data-chart="([^"]+)"/g)].map(m => m[1]);
+assert.equal(order[0], 'running');
+assert.equal(new Set(order).size, renderedCharts.size);
+assert.equal(order.length, renderedCharts.size);
+assert.ok(!order.includes('gone'));
+const grid = $('trends');
+grid.children = order.map(chart => new Element({'data-chart': chart}));
+grid.style = {setProperty(key, value) { this[key] = value; }};
+grid.clientWidth = 900;
+const resize = {dataset: {action: 'resize'}, closest: () => resize};
+grid.trigger('keydown', {target: resize, key: 'ArrowLeft'});
+assert.equal(grid.style['--columns'], 2);
+assert.deepEqual(JSON.parse(stored['router-monitor-trends']), {width: 444, order});
+""",
+            stored={
+                "router-monitor-collapsed:": '["a"]',
+                "router-monitor-trends": '{"order":["running","gone","running"],"width":360}',
+            },
+        )
 
     def test_worker_badges_explain_health_in_both_languages(self):
         self.evaluate(r"""
@@ -399,6 +478,8 @@ for (const [ranks, level, english, chinese] of [
   for (const [language, label] of [['en', english], ['zh-CN', chinese]]) {
     $('language').value = language; $('language').trigger('change');
     assert.ok($('worker-rows').innerHTML.includes('>' + label + '</span>'), label);
+    const title = language === 'en' ? ranks + '/8 healthy ranks' : ranks + '/8 个健康 rank';
+    assert.ok($('worker-rows').innerHTML.includes('title="' + title + '">' + ranks + '/8</span>'));
   }
 }
 assert.match($('worker-rows').innerHTML, /健康/);
@@ -423,11 +504,13 @@ assert.match($('router-kind').textContent, /LiteLLM/);
 assert.match($('endpoint').textContent, /12.5 req\/s/);
 assert.equal($('workers-title').textContent, 'Deployment fleet');
 assert.match($('worker-rows').innerHTML, /Upstream unhealthy/);
-assert.match($('worker-rows').innerHTML, /Rank health unreported/);
+workerButton('http://warning:4563').trigger('click');
+assert.match($('worker-rows').innerHTML, />Rank health unreported</);
+assert.doesNotMatch($('worker-rows').innerHTML, /\{healthy\}|\{total\}/);
 $('language').value = 'zh-CN'; $('language').trigger('change');
 assert.equal($('workers-title').textContent, '模型部署');
 assert.match($('worker-rows').innerHTML, /上游不健康/);
-assert.match($('worker-rows').innerHTML, /未提供 rank 健康状态/);
+assert.match($('worker-rows').innerHTML, /title="未提供 rank 健康状态">—/);
 """)
 
     def test_polling_renders_trends_and_retains_data_during_connection_failure(self):
@@ -445,7 +528,15 @@ $('interval').value = ''; await $('interval').trigger('input');
 assert.ok([...timers.values()].some(timer => timer.delay === 3500));
 $('interval').value = '3.5';
 
-$('window').value = '120.5'; await $('window').trigger('input');
+$('window').value = '10';
+const pending = $('window').trigger('input');
+$('window').value = '120.5';
+$('window').trigger('input');
+$('window').trigger('change');
+await pending;
+await tick(0);
+assert.equal(fixture.requests.at(-1), '/history?n=3615');
+assert.equal($('history-note').textContent, 'Last 120.5 min');
 for (const chart of renderedCharts.values()) {
   const yAxis = chart.getOption().yAxis?.[0];
   assert.equal(yAxis.scale, true);
@@ -509,16 +600,26 @@ assert.equal($('notice').hidden, true);
 $('health').value = 'unhealthy'; $('health').trigger('change');
 assert.equal($('unhealthy-rows').hidden, false);
 assert.match($('worker-rows').innerHTML, /warning:4563/);
-const router = 'proxy & quoted "name"';
-new Element({id: 'router-target'}, [router]);
 await tick();
-assert.deepEqual(fixture.requests.slice(-2), [
-  '/data?router=' + encodeURIComponent(router),
-  '/history?n=3615&router=' + encodeURIComponent(router),
-]);
+assert.deepEqual(fixture.requests.slice(-2), ['/data', '/history?n=3615']);
 assert.equal($('status').textContent, 'Live');
 """,
             stored={"router-monitor-window": "180"},
+        )
+
+    def test_single_named_router_scopes_requests_and_collapsed_models(self):
+        self.evaluate(
+            r"""
+const scope = 'router=' + encodeURIComponent('proxy & quoted "name"\rdev');
+assert.deepEqual(fixture.requests, ['/data?' + scope, '/history?n=150&' + scope]);
+allElements().find(e => e.dataset.modelToggle === 'a').trigger('click');
+assert.deepEqual(JSON.parse(stored['router-monitor-collapsed:' + scope]), ['a']);
+fixture.keepalive = {editable: false, supported: false, models: [], settings: {mode: 'off', keepalive_models: null}};
+$('settings-toggle').trigger('click');
+await $('show-keepalive-settings').trigger('click');
+assert.equal(fixture.requests.at(-1), '/settings/keepalive?' + scope);
+""",
+            router='proxy & quoted "name"\rdev',
         )
 
     def test_charts_preserve_zoom_selection_theme_and_gaps(self):

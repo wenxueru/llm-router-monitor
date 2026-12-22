@@ -42,7 +42,7 @@ include = ["router_monitor", "router_monitor.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-router_monitor = ["templates/*.html"]
+router_monitor = ["templates/*.html", "templates/*.css", "templates/*.js"]
 
 [tool.ruff]
 target-version = "py310"

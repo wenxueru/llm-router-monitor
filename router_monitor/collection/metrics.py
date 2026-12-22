@@ -90,6 +90,19 @@ def metric_samples(text: str) -> list[dict]:
     ]
 
 
+_COUNTERS = {
+    "sglang:time_to_first_token_seconds_sum",
+    "sglang:time_to_first_token_seconds_count",
+    "sglang:inter_token_latency_seconds_sum",
+    "sglang:inter_token_latency_seconds_count",
+    "sglang:total_retracted_reqs",
+    "sglang:num_aborted_requests_total",
+    "sglang:generation_tokens_total",
+    "sglang:requests_total",
+    "sglang:errors_total",
+}
+
+
 class CounterWindow:
     """Window means and event rates; resets, gaps and series changes stay missing."""
 
@@ -98,22 +111,11 @@ class CounterWindow:
 
     def observe(self, url: str, samples: list[dict], now: float | None = None) -> dict:
         now = time.monotonic() if now is None else now
-        names = {
-            "time_to_first_token_seconds_sum",
-            "time_to_first_token_seconds_count",
-            "inter_token_latency_seconds_sum",
-            "inter_token_latency_seconds_count",
-            "total_retracted_reqs",
-            "num_aborted_requests_total",
-            "generation_tokens_total",
-            "requests_total",
-            "errors_total",
-        }
         counters = defaultdict(dict)
         for sample in samples:
-            name = sample["name"].removeprefix("sglang:")
-            if name in names:
-                series = counters[sample["name"]]
+            name = sample["name"]
+            if name in _COUNTERS:
+                series = counters[name]
                 labels = tuple(sorted(sample["labels"].items()))
                 series[labels] = sample["value"] if labels not in series else None
         start = next((s["value"] for s in samples if s["name"] == "process_start_time_seconds"), None)
@@ -159,32 +161,34 @@ class CounterWindow:
         return result
 
 
+_ALIASES = {
+    "vllm:num_requests_running": "num_running_reqs",
+    "vllm:num_requests_waiting": "num_queue_reqs",
+    "vllm:kv_cache_usage_perc": "token_usage",
+    "vllm:gpu_cache_usage_perc": "token_usage",
+    "vllm:generation_tokens_total": "generation_tokens_total",
+    "vllm:prefix_cache_hits_total": "cached_tokens_total",
+    "vllm:prefix_cache_queries_total": "prompt_tokens_total",
+    "litellm_output_tokens_metric_total": "generation_tokens_total",
+    "litellm_input_tokens_metric_total": "prompt_tokens_total",
+    "litellm_input_cached_tokens_metric_total": "cached_tokens_total",
+    "litellm_proxy_total_requests_metric_total": "requests_total",
+    "litellm_proxy_failed_requests_metric_total": "errors_total",
+    "dynamo_frontend_output_tokens_total": "generation_tokens_total",
+}
+_HISTOGRAMS = {
+    "vllm:time_to_first_token_seconds": "time_to_first_token_seconds",
+    "vllm:inter_token_latency_seconds": "inter_token_latency_seconds",
+    "litellm_llm_api_time_to_first_token_metric": "time_to_first_token_seconds",
+    "dynamo_frontend_time_to_first_token_seconds": "time_to_first_token_seconds",
+    "dynamo_frontend_inter_token_latency_seconds": "inter_token_latency_seconds",
+}
+
+
 def normalize_inference(samples: list[dict], engine: str) -> list[dict]:
     """Map equivalent meanings only; unsupported signals remain absent."""
     if engine == "sglang":
         return samples
-    aliases = {
-        "vllm:num_requests_running": "num_running_reqs",
-        "vllm:num_requests_waiting": "num_queue_reqs",
-        "vllm:kv_cache_usage_perc": "token_usage",
-        "vllm:gpu_cache_usage_perc": "token_usage",
-        "vllm:generation_tokens_total": "generation_tokens_total",
-        "vllm:prefix_cache_hits_total": "cached_tokens_total",
-        "vllm:prefix_cache_queries_total": "prompt_tokens_total",
-        "litellm_output_tokens_metric_total": "generation_tokens_total",
-        "litellm_input_tokens_metric_total": "prompt_tokens_total",
-        "litellm_input_cached_tokens_metric_total": "cached_tokens_total",
-        "litellm_proxy_total_requests_metric_total": "requests_total",
-        "litellm_proxy_failed_requests_metric_total": "errors_total",
-        "dynamo_frontend_output_tokens_total": "generation_tokens_total",
-    }
-    histograms = {
-        "vllm:time_to_first_token_seconds": "time_to_first_token_seconds",
-        "vllm:inter_token_latency_seconds": "inter_token_latency_seconds",
-        "litellm_llm_api_time_to_first_token_metric": "time_to_first_token_seconds",
-        "dynamo_frontend_time_to_first_token_seconds": "time_to_first_token_seconds",
-        "dynamo_frontend_inter_token_latency_seconds": "inter_token_latency_seconds",
-    }
     prefix = {"vllm": "vllm:", "litellm": "litellm_", "dynamo": "dynamo_"}[engine]
     result = []
     names = {sample["name"] for sample in samples}
@@ -194,8 +198,8 @@ def normalize_inference(samples: list[dict], engine: str) -> list[dict]:
             continue
         if name != "process_start_time_seconds" and not name.startswith(prefix):
             continue
-        canonical = aliases.get(name)
-        for source, target in histograms.items():
+        canonical = _ALIASES.get(name)
+        for source, target in _HISTOGRAMS.items():
             if name.startswith(source + "_"):
                 canonical = target + name[len(source) :]
                 break

@@ -88,6 +88,8 @@ def _summarize_rows(rows: list[dict]) -> dict:
     cached = sum(row["hit_cached_tokens"] for row in rows if row["hit_cached_tokens"] is not None)
     prompt = sum(row["hit_prompt_tokens"] for row in rows if row["hit_prompt_tokens"] is not None)
     statuses = Counter(row["status"] for row in rows)
+    running = [row["running"] for row in rows if row["running"] is not None]
+    coverage["running"] = len(running)
     summary = {
         "workers": len(rows),
         "healthy_workers": statuses["healthy"],
@@ -99,7 +101,7 @@ def _summarize_rows(rows: list[dict]) -> dict:
         if all(row["healthy_ranks"] is not None for row in rows)
         else None,
         "health_missing_workers": sum(row["health_level"] is None for row in rows),
-        "running": aggregate("running"),
+        "running": sum(running) if running else None,
         "waiting": aggregate("waiting"),
         "tps": aggregate("gen_tps"),
         "kv_pct": aggregate("kv_pct", max),
@@ -114,7 +116,6 @@ def _summarize_rows(rows: list[dict]) -> dict:
     }
     batch_hits = [dp["batch_hit_pct"] for row in rows for dp in row["dp_metrics"] if "batch_hit_pct" in dp]
     summary["batch_hit_min_pct"] = min(batch_hits) if batch_hits else None
-    running = [row["running"] for row in rows if row["running"] is not None]
     running_total = summary["running"]
     running_maximum = max(running) if running else None
     summary["balance"] = {
@@ -153,9 +154,5 @@ def summarize_workers(snapshot: dict, registry: list[dict]) -> dict:
     groups = defaultdict(list)
     for row in rows:
         groups[row["model"]].append(row)
-    by_model_stats = {}
-    for model in snapshot["by_model"]:
-        group = groups[model]
-        model_summary = _summarize_rows(group)
-        by_model_stats[model] = model_summary
+    by_model_stats = {model: _summarize_rows(groups[model]) for model in snapshot["by_model"]}
     return {"worker_rows": rows, "summary": summary, "by_model_stats": by_model_stats}

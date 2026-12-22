@@ -35,21 +35,34 @@ def json_object(text: str):
         return None
 
 
+@dataclass(frozen=True)
+class RouterDialect:
+    label: str
+    prefixes: str | tuple[str, ...]
+    requests: str | None = None
+    inflight: str | None = None
+
+
+# First matching dialect wins when an exporter includes several metric families.
+DIALECTS = {
+    "sglang": RouterDialect("SGLang", "smg_", "smg_http_requests_total"),
+    "litellm": RouterDialect("LiteLLM", "litellm_", "litellm_proxy_total_requests_metric_total", "litellm_in_flight_requests"),
+    "dynamo": RouterDialect("Dynamo", "dynamo_", "dynamo_frontend_requests_total", "dynamo_frontend_active_requests"),
+    "envoy": RouterDialect("Envoy", "envoy_", "envoy_http_downstream_rq_total", "envoy_http_downstream_rq_active"),
+    "nginx": RouterDialect("NGINX", ("nginx_", "nginxplus_"), "nginx_http_requests_total"),
+    "haproxy": RouterDialect("HAProxy", "haproxy_", "haproxy_frontend_http_requests_total"),
+    "traefik": RouterDialect("Traefik", "traefik_", "traefik_service_requests_total"),
+    "kong": RouterDialect("Kong", "kong_", "kong_http_requests_total"),
+    "ray": RouterDialect("Ray Serve", "ray_serve_", "ray_serve_num_http_requests_total", "ray_serve_num_ongoing_http_requests"),
+    "vllm": RouterDialect("vLLM", "vllm:"),
+    "generic": RouterDialect("Unidentified Router", ()),
+}
+
+
 def detect_router(samples: list[dict]) -> str:
     names = {sample["name"] for sample in samples}
-    for kind, prefixes in (
-        ("sglang", ("smg_",)),
-        ("litellm", ("litellm_",)),
-        ("dynamo", ("dynamo_",)),
-        ("envoy", ("envoy_",)),
-        ("nginx", ("nginx_", "nginxplus_")),
-        ("haproxy", ("haproxy_",)),
-        ("traefik", ("traefik_",)),
-        ("kong", ("kong_",)),
-        ("ray", ("ray_serve_",)),
-        ("vllm", ("vllm:",)),
-    ):
-        if any(name.startswith(prefixes) for name in names):
+    for kind, dialect in DIALECTS.items():
+        if any(name.startswith(dialect.prefixes) for name in names):
             return kind
     return "generic"
 
@@ -97,7 +110,7 @@ class RouterSource:
         return []
 
     def read_inference_requests(self) -> float | None:
-        metric = request_metric("sglang")
+        metric = DIALECTS["sglang"].requests
         total = None
         for sample in self.read_metrics():
             if sample["name"] != metric:
@@ -276,17 +289,3 @@ class RouterSource:
 
     def close(self) -> None:
         self._http.close()
-
-
-def request_metric(kind: str) -> str | None:
-    return {
-        "sglang": "smg_http_requests_total",
-        "litellm": "litellm_proxy_total_requests_metric_total",
-        "nginx": "nginx_http_requests_total",
-        "haproxy": "haproxy_frontend_http_requests_total",
-        "envoy": "envoy_http_downstream_rq_total",
-        "traefik": "traefik_service_requests_total",
-        "kong": "kong_http_requests_total",
-        "ray": "ray_serve_num_http_requests_total",
-        "dynamo": "dynamo_frontend_requests_total",
-    }.get(kind)

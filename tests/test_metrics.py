@@ -85,6 +85,11 @@ class WorkerHealthTests(unittest.TestCase):
         ):
             return collector._fetch_detail("http://worker")
 
+    def test_process_metrics_alone_do_not_count_as_worker_coverage(self):
+        detail = self.collect("process_start_time_seconds 100\n")
+        self.assertFalse(detail["metrics_ok"])
+        self.assertEqual(detail["dp_metrics"], [])
+
     def test_tp_labelled_health_reports_worst_value_and_lowest_success(self):
         detail = self.collect(
             'sglang:engine_health_level{tp_rank="4",pp_rank="0"} 93.6\n'
