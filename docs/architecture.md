@@ -69,6 +69,6 @@ flowchart TB
 3. Prometheus stores `/metrics` samples with their collection timestamps. Each export includes a collection marker and available metric values, including zeros. `/history` merges Prometheus and recent local samples by timestamp.
 4. Adaptive keepalive polls inference counters independently and preserves its quiet period across settings updates. Model mismatch cleanup uses names reported directly by workers.
 
-See [SGLang worker maintenance](../README.md#sglang-worker-maintenance) for modes and cleanup options.
+See [SGLang worker maintenance](guide.md#sglang-worker-maintenance) for modes and cleanup options.
 
 Local and SSH-forwarded dashboards support writes. For a public dashboard, allow only `GET /settings/keepalive` at the reverse proxy.
