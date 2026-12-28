@@ -11,25 +11,26 @@
     />
     <script>
       (() => {
-        let stored = {};
+        const root = document.documentElement;
+        const framed = typeof window !== "undefined" && window.parent !== window;
+        const params = framed ? new URL(window.location.href).searchParams : null;
+        const editor = params?.get("embed") === "vscode";
+        if (framed) root.dataset.embedded = editor ? "vscode" : "true";
+        if (editor && ["light", "dark"].includes(params.get("theme")))
+          root.dataset.editorTheme = params.get("theme");
+
+        root.dataset.themeKey = editor ? "router-monitor-editor-theme" : "router-monitor-theme";
+        let preferred, language;
         try {
-          stored = {
-            theme: localStorage.getItem("router-monitor-theme"),
-            language: localStorage.getItem("router-monitor-language"),
-          };
+          preferred = localStorage.getItem(root.dataset.themeKey);
+          language = localStorage.getItem("router-monitor-language");
         } catch {}
-        const theme = ["system", "light", "dark"].includes(stored.theme)
-          ? stored.theme
-          : "system";
-        document.documentElement.dataset.themePreference = theme;
-        document.documentElement.lang =
-          stored.language === "zh-CN" ? "zh-CN" : "en";
-        document.documentElement.dataset.theme =
-          theme === "system"
-            ? matchMedia("(prefers-color-scheme: dark)").matches
-              ? "dark"
-              : "light"
-            : theme;
+        if (!language && editor) language = params.get("lang");
+        root.lang = language === "zh-CN" ? "zh-CN" : "en";
+        const theme = ["light", "dark"].includes(preferred) ? preferred : "system";
+        root.dataset.themePreference = theme;
+        const automatic = root.dataset.editorTheme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        root.dataset.theme = theme === "system" ? automatic : theme;
       })();
     </script>
     <style>
@@ -76,52 +77,24 @@
             <circle cx="52" cy="46" r="4" fill="#6ad4b1" />
           </svg>
           <div>
-            <div
-              class="eyebrow"
-              id="router-kind"
-              data-i18n="ROUTER MONITOR"
-            >
-              ROUTER MONITOR
-            </div>
             <h1 data-i18n="Router overview">Router overview</h1>
-            <div
-              class="endpoint"
-              id="endpoint"
-              data-i18n="Waiting for router endpoint"
-            >
-              Waiting for router endpoint
+            <div class="endpoint">
+              <span id="router-kind"></span><span id="endpoint" data-i18n="Waiting for router endpoint">Waiting for router endpoint</span>
             </div>
           </div>
         </div>
-        <div class="header-actions">
-          {% if routers|length > 1 %}
-          {% set use_menu = routers|length > 3 or routers|map('length')|max > 12 %}
-          {% if use_menu %}
-          <details class="router-menu" id="router-menu">
-            <summary title="{{ selected_router }}">{{ selected_router }}</summary>
-          {% endif %}
-          <nav class="router-picker" id="router-target" aria-label="Router">
-            {% for name in routers %}
-            <a href="?router={{ name|urlencode }}" title="{{ name }}"{% if name == selected_router %} aria-current="page"{% endif %}>{{ name }}</a>
-            {% endfor %}
-          </nav>
-          {% if use_menu %}
-          </details>
-          {% endif %}
-          {% endif %}
-          <div class="header-tools">
-            <span class="status wait" id="status" role="status" data-i18n="Connecting">Connecting</span>
-            <span id="updated">—</span>
-            <button class="settings-trigger" id="settings-toggle" type="button" aria-haspopup="dialog"
-              aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings"
-              data-i18n-aria-label="Settings" data-i18n-title="Settings">
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10 2h4l.6 2.6 2.4 1.4 2.6-.8 2 3.5-2 1.9v2.8l2 1.9-2 3.5-2.6-.8-2.4 1.4L14 22h-4l-.6-2.6L7 18l-2.6.8-2-3.5 2-1.9v-2.8l-2-1.9 2-3.5L7 6l2.4-1.4Z"/>
-                <circle cx="12" cy="12" r="3.5"/>
-              </svg>
-            </button>
-          </div>
+        <div class="header-tools">
+          <span class="status wait" id="status" role="status" data-i18n="Connecting">Connecting</span>
+          <span id="updated">—</span>
+          <button class="settings-trigger" id="settings-toggle" type="button" aria-haspopup="dialog"
+            aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings"
+            data-i18n-aria-label="Settings" data-i18n-title="Settings">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 2h4l.6 2.6 2.4 1.4 2.6-.8 2 3.5-2 1.9v2.8l2 1.9-2 3.5-2.6-.8-2.4 1.4L14 22h-4l-.6-2.6L7 18l-2.6.8-2-3.5 2-1.9v-2.8l-2-1.9 2-3.5L7 6l2.4-1.4Z"/>
+              <circle cx="12" cy="12" r="3.5"/>
+            </svg>
+          </button>
         </div>
       </header>
       <dialog class="settings-dialog" id="settings" aria-labelledby="settings-title">
@@ -150,13 +123,16 @@
               </select></label>
             <label><span data-i18n="Color theme">Color theme</span>
               <select id="theme" aria-label="Color theme" data-i18n-aria-label="Color theme">
-                <option value="system" data-i18n="System">System</option>
+                <option id="theme-auto" value="system" data-i18n="System">System</option>
                 <option value="light" data-i18n="Light">Light</option>
                 <option value="dark" data-i18n="Dark">Dark</option>
               </select></label>
           </div>
         </div>
         <form class="settings-panel" id="keepalive-settings" hidden>
+          {% if multiple_routers %}
+          <label class="keepalive-target">Router<select id="keepalive-router"></select></label>
+          {% endif %}
           <fieldset class="settings-fields" id="keepalive-fields" disabled>
             <div class="settings-mode">
               <label><span data-i18n="Mode">Mode</span>
@@ -229,17 +205,18 @@
       ></section>
       <section class="panel" aria-labelledby="workers-title">
         <div class="heading">
-          <div>
+          <div class="fleet-heading">
             <h2 id="workers-title" data-i18n="Worker fleet">Worker fleet</h2>
+            <div class="meta" id="balance"></div>
           </div>
           <div class="controls">
             <input
               id="search"
               class="search"
               type="search"
-              placeholder="Worker or model"
+              placeholder="Router / model / worker"
               aria-label="Search workers"
-              data-i18n-placeholder="Worker or model"
+              data-i18n-placeholder="{{ 'Router / model / worker' if multiple_routers else 'Worker or model' }}"
               data-i18n-aria-label="Search workers"
             /><select
               id="model"
@@ -261,27 +238,26 @@
             </select>
           </div>
         </div>
-        <div class="meta" id="balance"></div>
         <div class="table-wrap">
           <table id="worker-table">
             <thead>
               <tr>
                 <th
                   data-key="url"
-                  aria-sort="ascending"
+                  {% if not multiple_routers %}aria-sort="ascending"{% endif %}
                   title="DP details"
-                  data-i18n="Worker / model"
+                  data-i18n="{{ 'Router / model / worker' if multiple_routers else 'Worker / model' }}"
                   data-i18n-title="DP details"
                 >
                   Worker / model
                 </th>
                 <th
                   data-key="status"
-                  title="Router / engine health"
-                  data-i18n="Health / ranks"
-                  data-i18n-title="Router / engine health"
+                  title="Healthy / total · hover for details"
+                  data-i18n="Health"
+                  data-i18n-title="Healthy / total · hover for details"
                 >
-                  Health / ranks
+                  Health
                 </th>
                 <th
                   data-key="running"
@@ -300,7 +276,7 @@
                   Queue
                 </th>
                 <th
-                  data-key="prefill_tokens"
+                  id="prefill-header" data-key="prefill_tokens"
                   title="Uncached queued tokens · all ranks required"
                   data-i18n="Prefill"
                   data-i18n-title="Uncached queued tokens · all ranks required"
@@ -325,9 +301,9 @@
                 </th>
                 <th
                   data-key="hit_pct"
-                  title="Per-DP batch hit; fallback: 60 s token-weighted"
+                  title="60 s token-weighted hit rate · DP range if unavailable"
                   data-i18n="Cache hit %"
-                  data-i18n-title="Per-DP batch hit; fallback: 60 s token-weighted"
+                  data-i18n-title="60 s token-weighted hit rate · DP range if unavailable"
                 >
                   Cache hit %
                 </th>
@@ -370,18 +346,19 @@
                 <td colspan="12" class="empty" data-i18n="No data">No data</td>
               </tr>
             </tbody>
-            <tbody id="unhealthy-group" hidden></tbody>
-            <tbody id="unhealthy-rows" hidden></tbody>
           </table>
         </div>
       </section>
       <div class="heading section-title">
         <h2 data-i18n="Inference trends">Inference trends</h2>
-        <span class="hint" id="history-note">Last {{ "%g"|format(history_window) }} min</span
-        ><button id="reset-zoom" type="button" data-i18n="Reset zoom">
-          Reset zoom
-        </button>
+        <div class="controls">
+          <span class="hint" id="history-note">Last {{ "%g"|format(history_window) }} min</span>
+          <button id="reset-colors" type="button" data-i18n="Reset colors" hidden>Reset colors</button>
+          <button id="reset-zoom" type="button" data-i18n="Reset zoom">Reset zoom</button>
+        </div>
       </div>
+      <div class="trend-legend" id="trend-legend" hidden></div>
+      <p class="warning" id="history-warning" role="status" hidden></p>
       <section
         id="trends"
         class="trend-grid"
@@ -389,9 +366,6 @@
         data-i18n-aria-label="Inference trend charts"
       ></section>
       <output class="trend-size" id="trend-size" hidden></output>
-      <div class="footer">
-        <span id="history-count" data-i18n="No history">No history</span>
-      </div>
     </main>
     {% include "echarts.html" %}
     <script id="dashboard-script">
@@ -399,13 +373,17 @@
         "use strict";
         const CONFIG = {
           router: {{ selected_router|tojson }},
+          multiple: {{ multiple_routers|tojson }},
+          openSelected: {{ open_selected|tojson }},
           intervalMs: {{ interval_ms|tojson }},
           collectionSeconds: {{ collection_seconds|tojson }},
           historyWindowMinutes: {{ history_window|tojson }},
         };
         {% include "i18n.js" %}
         {% include "layout.js" %}
+        {% include "legend.js" %}
         {% include "charts.js" %}
+        {% include "fleet.js" %}
         {% include "workers.js" %}
         {% include "settings.js" %}
         {% include "dashboard.js" %}

@@ -1,6 +1,5 @@
 function createTrends() {
-  const colors = ["--blue", "--green", "--purple", "--amber", "--cyan", "--red"];
-  const modelColors = new Map();
+  const renderLegend = createModelLegend(renderCharts, highlight);
   const chartDefs = [
     { id: "throughput", title: "Generation throughput", note: "token/s · 10 s mean", key: "tps" },
     { id: "running", title: "Running requests", note: "Requests", key: "running", integer: true },
@@ -9,7 +8,6 @@ function createTrends() {
     { id: "itl", title: "Inter-token latency", note: "ms · window mean", key: "itl_ms", latency: true },
     { id: "prefill", title: "Queued prefill work", note: "Uncached tokens", key: "prefill_tokens", integer: true },
     { id: "retract", title: "Retraction rate", note: "Events/s", key: "retract_rate" },
-    { id: "abort", title: "Abort rate", note: "Events/s", key: "abort_rate" },
     { id: "kv", title: "KV usage", note: "% · worst DP", key: "kv_pct" },
     { id: "swa", title: "SWA usage", note: "% · worst DP", key: "swa_pct" },
     { id: "health", title: "Unhealthy workers", note: "Workers", key: "unhealthy_workers", integer: true },
@@ -19,15 +17,6 @@ function createTrends() {
     { id: "batch-cache", title: "Batch cache hit", note: "% · worst DP", key: "batch_hit_min_pct" },
   ];
   const renderLayout = createTrendLayout(chartDefs);
-
-  function colorFor(model) {
-    if (!modelColors.has(model))
-      modelColors.set(
-        model,
-        colors[modelColors.size % colors.length],
-      );
-    return modelColors.get(model);
-  }
 
   function chartBase(palette) {
     return {
@@ -40,20 +29,40 @@ function createTrends() {
         fontSize: 10,
       },
       tooltip: {
-        confine: true,
+        className: "trend-tooltip",
+        transitionDuration: 0,
+        displayTransition: false,
+        padding: [9, 12],
         backgroundColor: palette["--panel"],
         borderColor: palette["--line"],
         textStyle: { color: palette["--text"], fontSize: 11 },
-        extraCssText: "max-height:240px;overflow:auto;border-radius:8px;",
+        extraCssText: "max-height:70vh;overflow:auto;border-radius:10px;box-shadow:0 6px 22px #0b16251a;",
       },
     };
   }
   const charts = new Map();
+  let hoveredChart;
+  const plottedIds = new WeakMap();
   const observer = new ResizeObserver((entries) => {
-    for (const { target } of entries) charts.get(target).resize();
+    for (const { target, contentRect } of entries)
+      if (contentRect.width) charts.get(target).resize();
   });
 
+  let highlighted = null;
+  function highlight(id) {
+    if (id === highlighted) return;
+    for (const chart of charts.values()) {
+      const ids = plottedIds.get(chart);
+      if (ids.includes(highlighted))
+        chart.dispatchAction({ type: "downplay", seriesId: highlighted });
+      if (ids.includes(id)) chart.dispatchAction({ type: "highlight", seriesId: id });
+    }
+    highlighted = id;
+  }
+
+  let zoomRange = { start: 0, end: 100 };
   function zoom(start = 0, end = 100, source = null) {
+    zoomRange = { start, end };
     for (const chart of charts.values()) {
       if (chart === source) continue;
       chart.dispatchAction({ type: "dataZoom", start, end }, { silent: true });
@@ -67,11 +76,33 @@ function createTrends() {
       chart = echarts.init(element, null, { renderer: "svg" });
       charts.set(element, chart);
       observer.observe(element);
-      chart.on("datazoom", () => {
-        const { start, end } = chart.getOption().dataZoom[0];
+      // Fast moves across adjacent SVGs can skip ECharts' globalout event.
+      element.onmouseenter = () => {
+        if (hoveredChart && hoveredChart !== chart) hoveredChart.dispatchAction({ type: "hideTip" });
+        hoveredChart = chart;
+      };
+      // A newly reported metric joins the current zoom window.
+      Object.assign(option.dataZoom[0], zoomRange);
+      chart.on("datazoom", (event) => {
+        const { start, end } = event.batch?.[0] ?? event;
         zoom(start, end, chart);
       });
     }
+    // ECharts can replay a pending axis tooltip after replaceMerge. Discard
+    // its old series indices only when the visible curves actually change.
+    const ids = option.series.map((series) => series.id);
+    const previous = plottedIds.get(chart);
+    if (previous && (previous.length !== ids.length || ids.some((id, i) => id !== previous[i])))
+      chart.dispatchAction({ type: "hideTip" }, { silent: true });
+    plottedIds.set(chart, ids);
+    // Multi-Router visibility is managed by the shared legend. Avoid copying
+    // every series with getOption() when there is no per-plot selection.
+    if (!CONFIG.multiple) preserveSelection(chart, option);
+    chart.setOption(option, { replaceMerge: ["series"] });
+    if (ids.includes(highlighted)) chart.dispatchAction({ type: "highlight", seriesId: highlighted });
+  }
+
+  function preserveSelection(chart, option) {
     // Labels change with the language. Keep selections keyed by series identity.
     const previous = chart.getOption() ?? {};
     // ECharts leaves null slots when replaceMerge removes a model.
@@ -83,65 +114,94 @@ function createTrends() {
     option.legend.selected = Object.fromEntries(
       option.series.map((series) => [
         series.name,
-        selected[names.get(series.id)] ?? true,
+        !option.legend.show || (selected[names.get(series.id)] ?? true),
       ]),
     );
-    chart.setOption(option, { replaceMerge: ["series"] });
   }
 
-  function emptyTitle(text, visible, palette) {
+  function emptyTitle(text, color) {
     return {
-      show: visible,
+      show: Boolean(text),
       text,
       left: "center",
       top: "middle",
-      textStyle: {
-        color: palette["--muted"],
-        fontSize: 12,
-        fontWeight: "normal",
-      },
+      padding: [7, 12],
+      borderRadius: 6,
+      backgroundColor: echarts.color.modifyAlpha(color, 0.09),
+      textStyle: { color, fontSize: 12, fontWeight: 500 },
     };
   }
 
-  function timeLabel(seconds) {
-    return new Date(seconds * 1000).toLocaleTimeString(
-      preferences.language === "zh-CN" ? "zh-CN" : "en-GB",
-      { hour12: false },
-    );
+  const clock = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium", hour12: false });
+
+  function tooltipPosition(plot) {
+    return ([, y], params, dom, rect, { contentSize: [width, height] }) => {
+      const box = plot.getBoundingClientRect();
+      const viewport = document.documentElement;
+      const gap = 10;
+      const maxX = viewport.clientWidth - width - gap;
+      const maxY = viewport.clientHeight - height - gap;
+      // Prefer a neighboring column. On narrow screens use the row above or below.
+      let left = box.left + (box.width - width) / 2;
+      let top = box.top + y - height / 2;
+      if (box.right + 22 <= maxX) left = box.right + 22;
+      else if (box.left - width - 22 >= gap) left = box.left - width - 22;
+      else if (box.bottom + 18 <= maxY) top = box.bottom + 18;
+      else if (box.top - height - 44 >= gap) top = box.top - height - 44;
+      else top = box.top + y + (y < box.height / 2 ? gap : -height - gap);
+      return [
+        Math.max(gap, Math.min(left, maxX)) - box.left,
+        Math.max(gap, Math.min(top, maxY)) - box.top,
+      ];
+    };
   }
 
-  function slicedHistory() {
-    if (!state.history.length) return [];
-    const end = state.history[state.history.length - 1].at;
-    return state.history.filter(
-      (p) => p.at >= end - preferences.window * 60,
-    );
+  function trendWindow() {
+    const histories = state.fleet.map(({ name, interval }) => ({
+      router: name, interval, samples: state.histories.get(name)?.samples ?? [],
+    }));
+    const end = Math.max(...histories.map(({ samples }) => samples.at(-1)?.at ?? 0)) ||
+      state.snapshot?.collected_at || Date.now() / 1000;
+    const cutoff = end - preferences.window * 60;
+    const sources = [];
+    const variants = new Map();
+    let start = end;
+    let count = 0;
+    for (const history of histories) {
+      const { router, interval } = history;
+      const samples = history.samples.filter((point) => point.at >= cutoff);
+      if (!samples.length) continue;
+      count += samples.length;
+      start = Math.min(start, samples[0].at);
+      const models = new Set(samples.flatMap((point) => Object.keys(point.by_model ?? {})));
+      for (const model of [...models].sort()) {
+        variants.set(model, (variants.get(model) ?? 0) + 1);
+        sources.push({
+          id: CONFIG.multiple ? JSON.stringify([router, model]) : model,
+          name: CONFIG.multiple ? modelName(model) + " · " + router : modelName(model),
+          model, router, interval, samples, onlyModel: models.size === 1,
+        });
+      }
+    }
+    for (const source of sources) {
+      const label = modelName(source.model);
+      const shared = variants.get(source.model) > 1;
+      source.routerOnly = CONFIG.multiple && source.onlyModel && !shared;
+      source.tooltip = source.routerOnly ? source.router : shared ? source.router + " · " + label : label;
+    }
+    return { sources, start: start * 1000, end: end * 1000, count };
   }
 
-  function chartSeries(def, samples, names) {
-    return names
-      .map((name) => ({
-        id: name,
-        name: modelName(name),
-        color: colorFor(name),
-        ...lineData(samples, name, def),
-      }))
-      .filter((series) => series.observations > 0);
-  }
-
-  function lineData(samples, model, def) {
+  function lineData({ samples, model, interval }, def) {
     const data = [],
       gaps = [];
     let lastObserved = null;
-    let observations = 0;
+    let connected = false, peak = 0, low = Infinity;
     for (let index = 0; index < samples.length; index++) {
       const at = samples[index].at * 1000;
       if (index > 0) {
         const previous = samples[index - 1].at * 1000;
-        if (
-          at - previous >
-          Math.max(CONFIG.collectionSeconds * 3, 10) * 1000
-        ) {
+        if (isStale((at - previous) / 1000, interval)) {
           data.push([previous + 1, null]);
           lastObserved = null;
         }
@@ -149,8 +209,12 @@ function createTrends() {
       const observedModel = samples[index].by_model?.[model];
       const value = observedModel?.[def.key];
       const point = [at, Number.isFinite(value) ? value : null];
+      if (point[1] !== null && data.at(-1)?.[1] != null) connected = true;
       data.push(point);
-      if (point[1] !== null) observations++;
+      if (point[1] !== null) {
+        peak = Math.max(peak, value);
+        low = Math.min(low, value);
+      }
       if (!observedModel || observedModel.metrics_workers === 0) {
         lastObserved = null;
         continue;
@@ -165,35 +229,20 @@ function createTrends() {
       }
       lastObserved = { index, point };
     }
-    return { data, gaps, observations };
+    return { data, gaps, isolated: !connected && !gaps.length, peak, low };
   }
 
-  function valueAxisBounds(def) {
-    const padding = ({ min, max }) =>
-      (max - min || Math.abs(max) || 1) * 0.1;
-    return {
-      min: (range) => {
-        const value = Math.max(0, range.min - padding(range));
-        return def.integer ? Math.floor(value) : value;
-      },
-      max: (range) => {
-        const value = Math.max(1, range.max + padding(range));
-        if (def.key.endsWith("_pct")) return Math.min(100, value);
-        return def.integer ? Math.ceil(value) : value;
-      },
-      minInterval: def.integer ? 1 : 0,
-    };
+  // Work in display units so tick marks fall on useful values in seconds or minutes.
+  function tickSize(low, peak, divisor, integer) {
+    const target = (peak - low || peak || 1) / divisor / 4;
+    const magnitude = 10 ** Math.floor(Math.log10(target));
+    const ratio = target / magnitude;
+    const step = ratio < 1.5 ? 1 : ratio < 3 ? 2 : ratio < 7 ? 5 : 10;
+    return Math.max(integer ? 1 : 0, step * magnitude * divisor);
   }
 
   function chartUnit(def, series) {
-    const peak = series.reduce(
-      (maximum, item) =>
-        item.data.reduce(
-          (value, [, sample]) => Math.max(value, sample ?? 0),
-          maximum,
-        ),
-      0,
-    );
+    const peak = series.reduce((max, item) => Math.max(max, item.peak), 0);
     const base = t(def.unit ?? def.note.split(" · ")[0]);
     const scales = def.latency
       ? [
@@ -212,9 +261,37 @@ function createTrends() {
       1,
       "",
     ];
-    const format = (value) =>
-      number(value == null ? null : value / divisor, 2);
+    const low = Math.min(peak, ...series.map(item => item.low));
+    const interval = tickSize(low, peak, divisor, def.integer);
+    // A local legend changes the visible range without rebuilding this option.
+    const adaptive = !CONFIG.multiple && series.length > 1;
+    const step = ({ min, max }) => adaptive ? tickSize(min, max, divisor, def.integer) : interval;
+    const padding = ({ min, max }) => (max - min || max || 1) * 0.04;
+    const precision = adaptive
+      ? Math.min(interval, ...series.map(item => tickSize(item.low, item.peak, divisor, def.integer)))
+      : interval;
+    const digits = Math.min(12, Math.ceil(Math.log10(divisor / precision)));
+    const format = (value) => {
+      if (!Number.isFinite(value)) return "—";
+      const scaled = value / divisor;
+      if (scaled > 0 && scaled < 0.001)
+        return scaled.toExponential(Math.max(1, digits + Math.floor(Math.log10(scaled))));
+      return number(scaled, Math.max(digits, scaled < 0.1 ? 3 : 2));
+    };
     return {
+      bounds: {
+        min: (range) => {
+          const unit = step(range);
+          return Math.max(0, Math.floor((range.min - padding(range)) / unit) * unit);
+        },
+        max: (range) => {
+          const unit = step(range);
+          const value = range.max ? Math.ceil((range.max + padding(range)) / unit) * unit : 1;
+          return def.key.endsWith("_pct") ? Math.min(100, value) : value;
+        },
+        minInterval: def.integer ? 1 : 0,
+        interval: adaptive ? null : interval,
+      },
       axisFormat: (value) =>
         format(value) + (!def.latency && value !== 0 ? suffix : ""),
       label:
@@ -225,28 +302,48 @@ function createTrends() {
     };
   }
 
-  function renderChart(def, samples, names, palette) {
-    const series = chartSeries(def, samples, names);
+  // ECharts normally shows only series with an exact timestamp match. Routers
+  // collect independently, so compare each with its nearest sample at the cursor.
+  function nearestValue({ samples, model, interval }, key, time) {
+    // Search observations only. The nulls added to break a line aren't samples.
+    let low = 0, high = samples.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (samples[mid].at < time) low = mid + 1;
+      else high = mid;
+    }
+    const before = samples[low - 1], after = samples[low];
+    const point = !after || (before && time - before.at < after.at - time) ? before : after;
+    return Math.abs(point.at - time) <= interval ? point.by_model?.[model]?.[key] : null;
+  }
+
+  function renderChart(def, sources, { start, end }, palette) {
+    const series = sources.filter(item => item.visible)
+      .map(source => ({ ...source, ...lineData(source, def) }))
+      .filter(item => Number.isFinite(item.low));
+    const plot = $("plot-" + def.id);
     const unit = chartUnit(def, series);
     const latestValue = (name) =>
       unit.format(series.find((item) => item.name === name)?.data.at(-1)?.[1]);
-    $("note-" + def.id).textContent = unit.label;
     const hasData = series.length > 0;
+    const hiddenData = !hasData && sources.some(source => !source.visible &&
+      source.samples.some(point => Number.isFinite(point.by_model?.[source.model]?.[def.key])));
+    const empty = hasData ? "" : t(hiddenData ? "All series hidden" : "No data in this time range");
+    const scrollTip = series.length > 12 || series.length * 22 + 44 > document.documentElement.clientHeight * 0.7;
+    const localLegend = !CONFIG.multiple && sources.length > 1;
+    $("latest-" + def.id).textContent = sources.length === 1 && hasData ? latestValue(series[0].name) : "";
+    $("note-" + def.id).textContent = unit.label;
     const base = chartBase(palette);
-    const end =
-      (state.history.at(-1)?.at ??
-        state.snapshot?.collected_at ??
-        Date.now() / 1000) * 1000;
     updatePlot("plot-" + def.id, {
       ...base,
       aria: {
         enabled: true,
-        description: t("{title} trend", { title: t(def.title) }),
+        description: [t("{title} trend", { title: t(def.title) }), empty].filter(Boolean).join(" · "),
       },
-      title: emptyTitle(t("No data"), !hasData, palette),
+      title: emptyTitle(empty, hiddenData ? palette["--muted"] : palette["--amber"]),
       legend: {
         type: "scroll",
-        show: hasData,
+        show: hasData && localLegend,
         left: 0,
         right: 0,
         top: 0,
@@ -268,18 +365,15 @@ function createTrends() {
         },
       },
       grid: {
-        top: 36,
-        left: 5,
-        right: 12,
-        bottom: 45,
+        top: localLegend ? 38 : 15,
+        left: 0,
+        right: 14,
+        bottom: 31,
         containLabel: true,
       },
       xAxis: {
         type: "time",
-        min: Math.max(
-          end - preferences.window * 60_000,
-          (state.history[0]?.at ?? end / 1000) * 1000,
-        ),
+        min: start,
         max: end,
         show: hasData,
         splitNumber: 3,
@@ -289,52 +383,59 @@ function createTrends() {
           color: palette["--muted"],
           fontSize: 10,
           hideOverlap: true,
-          formatter: (value) => timeLabel(value / 1000),
+          margin: 10,
+          formatter: (value) => {
+            const label = clock.format(value);
+            const visibleMs = (end - start) * (zoomRange.end - zoomRange.start) / 100;
+            return visibleMs >= 5 * 60000 && value % 60000 === 0 ? label.slice(0, 5) : label;
+          },
         },
       },
       yAxis: {
         type: "value",
         show: hasData,
         scale: true,
-        ...valueAxisBounds(def),
-        splitNumber: 3,
+        ...unit.bounds,
+        splitNumber: 5,
         axisLabel: {
           color: palette["--muted"],
           fontSize: 10,
+          hideOverlap: true,
+          margin: 10,
           formatter: unit.axisFormat,
         },
         splitLine: {
-          lineStyle: { color: palette["--line"] },
+          lineStyle: { color: palette["--line"], type: [3, 4] },
         },
       },
       tooltip: {
         ...base.tooltip,
         show: hasData,
         trigger: "axis",
+        position: tooltipPosition(plot),
+        enterable: scrollTip,
+        hideDelay: scrollTip ? 160 : 0,
         axisPointer: {
           type: "line",
           snap: true,
           lineStyle: { color: palette["--muted"], type: "dashed" },
         },
-        formatter: (params) =>
-          "<b>" +
-          escapeHTML(timeLabel(params[0]?.axisValue / 1000)) +
-          "</b><br>" +
-          params
-            .map(
-              (param) =>
-                '<span style="color:' +
-                param.color +
-                '">●</span> ' +
-                escapeHTML(param.seriesName) +
-                ": <b>" +
-                unit.format(param.value[1]) +
-                "</b>",
-            )
-            .join("<br>") +
-          "<br><span>" +
-          escapeHTML(unit.label) +
-          "</span>",
+        formatter: (params) => {
+          const time = params[0]?.axisValue;
+          if (!Number.isFinite(time)) return "";
+          const rows = CONFIG.multiple
+            ? series.map((item) => ({
+                label: item.tooltip, color: item.color, value: nearestValue(item, def.key, time / 1000),
+              }))
+            : params.map((param) => ({
+                label: param.seriesName, color: param.color, value: param.value[1],
+              }));
+          rows.sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
+          return `<div class="trend-tip-heading"><b>${clock.format(time)}</b>${escapeHTML(unit.label)}</div>` +
+            rows.map(({ label, color, value }) =>
+              `<div class="trend-tip"><i style="background:${color}"></i><span>${escapeHTML(label)}</span><b>${unit.format(value)}</b></div>`,
+            ).join("");
+        },
       },
       dataZoom: [
         {
@@ -349,40 +450,43 @@ function createTrends() {
           id: "time-slider",
           type: "slider",
           show: hasData,
+          showDataShadow: false,
           filterMode: "none",
-          bottom: 0,
-          height: 14,
+          bottom: 5,
+          height: 6,
           showDetail: false,
           brushSelect: false,
-          borderColor: palette["--line"],
+          borderColor: "transparent",
           backgroundColor: palette["--inset"],
-          fillerColor: palette["--line"],
-          handleStyle: { color: palette["--blue"] },
-          dataBackground: {
-            lineStyle: { color: palette["--muted"] },
-            areaStyle: { color: palette["--line"] },
-          },
-          selectedDataBackground: {
-            lineStyle: { color: palette["--blue"] },
-            areaStyle: { color: palette["--blue"] },
-          },
+          fillerColor: echarts.color.modifyAlpha(palette["--blue"], 0.13),
+          handleIcon: "path://M0 2Q0 0 2 0Q4 0 4 2V11Q4 13 2 13Q0 13 0 11Z",
+          handleSize: 13,
+          handleStyle: { color: palette["--blue"], opacity: 0.65, borderWidth: 0 },
+          emphasis: { handleStyle: { opacity: 1 } },
         },
       ],
       series: series.map((item) => {
-        const color = palette[item.color];
+        const { color } = item;
         return {
           id: item.id,
           name: item.name,
           type: "line",
-          showSymbol: item.observations === 1,
+          showSymbol: item.isolated,
           symbol: "circle",
           symbolSize: 4,
-          lineStyle: { width: 1.5, opacity: 0.85 },
+          lineStyle: { width: 1.5, opacity: 0.9, type: item.type, join: "round" },
+          areaStyle: series.length === 1 ? {
+            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+              { offset: 0, color: echarts.color.modifyAlpha(color, 0.18) },
+              { offset: 1, color: echarts.color.modifyAlpha(color, 0.01) },
+            ]),
+          } : null,
           connectNulls: false,
           smooth: false,
           clip: true,
           sampling: "lttb",
-          emphasis: { focus: "series" },
+          emphasis: { focus: "series", lineStyle: { width: 2.3, opacity: 1 } },
+          blur: { lineStyle: { opacity: 0.14 } },
           itemStyle: { color },
           data: item.data,
           markLine: {
@@ -393,7 +497,7 @@ function createTrends() {
             tooltip: { show: false },
             lineStyle: {
               color,
-              type: def.latency ? "solid" : "dashed",
+              type: def.latency ? item.type : "dashed",
               width: 2,
               opacity: def.latency ? 1 : 0.65,
             },
@@ -404,32 +508,27 @@ function createTrends() {
     });
   }
 
-  function renderCharts() {
-    const samples = slicedHistory();
-    const names = [
-      ...new Set(
-        samples.flatMap((point) => Object.keys(point.by_model || {})),
-      ),
-    ].sort();
+  function renderCharts(changed = true) {
+    const warning = $("history-warning");
+    warning.hidden = !CONFIG.multiple || !state.historyFailures.length;
+    if (!warning.hidden)
+      warning.textContent = t("History unavailable for {names}", { names: state.historyFailures.join(", ") });
+    // The initial language pass runs before the first history request.
+    if (!changed || (!state.fleet.length && !charts.size)) return;
+    const range = trendWindow();
     const style = getComputedStyle(document.documentElement);
+    renderLegend(range.sources, style);
     const palette = Object.fromEntries(
-      [
-        "--text",
-        "--muted",
-        "--panel",
-        "--line",
-        "--inset",
-        ...colors,
-      ].map((name) => [name, style.getPropertyValue(name).trim()]),
+      ["--text", "--muted", "--panel", "--line", "--inset", "--blue", "--amber"]
+        .map((name) => [name, style.getPropertyValue(name).trim()]),
     );
     for (const def of chartDefs)
-      renderChart(def, samples, names, palette);
-    $("history-count").textContent = t("{count} samples", {
-      count: number(samples.length),
-    });
-    $("history-note").textContent = t("Last {minutes} min", {
-      minutes: preferences.window,
-    });
+      renderChart(def, range.sources, range, palette);
+    const minutes = preferences.window;
+    $("history-note").title = t("{count} samples", { count: number(range.count) });
+    $("history-note").textContent = minutes % 60 === 0
+      ? t("Last {hours} h", { hours: minutes / 60 })
+      : t("Last {minutes} min", { minutes });
   }
   return {
     renderLayout,

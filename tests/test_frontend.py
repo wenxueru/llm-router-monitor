@@ -74,7 +74,7 @@ class Element {
     this.children = [];
     for (const tag of html.matchAll(/<[^/!][^>]*>/g)) {
       const attrs = Object.fromEntries([...tag[0].matchAll(/([\w-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]));
-      if (attrs.id || attrs['data-worker'] || attrs['data-model-toggle']) this.children.push(new Element(attrs));
+      if (attrs.id || Object.keys(attrs).some(key => key.startsWith('data-'))) this.children.push(new Element(attrs));
     }
   }
   get innerHTML() { return this.html; }
@@ -134,8 +134,13 @@ fixture.history = [0, 2].map(offset => ({at: 1792900800 + offset,
   by_model: fixture.snapshot.by_model_stats}));
 let nextTimer = 0;
 const timers = new Map();
+fixture.fleet = [
+  {name: 'first', interval: 2, snapshot: fixture.snapshot},
+  {name: 'second & "quoted"', interval: 5, snapshot: structuredClone(fixture.snapshot)},
+  {name: 'cold', interval: 1, snapshot: {age_seconds: null}},
+];
 const context = {
-  document, matchMedia: () => media,
+  URL, document, matchMedia: () => media,
   ResizeObserver: class { observe() {} },
   getComputedStyle: () => ({columnGap: '12px', getPropertyValue: key => {
     const light = root.dataset.theme === 'light';
@@ -143,7 +148,7 @@ const context = {
       '--text': light ? '#23364b' : '#e2eaf3', '--muted': light ? '#66788c' : '#93a4ba',
       '--panel': light ? '#fff' : '#111a27', '--inset': light ? '#f7f9fc' : '#0d1521',
       '--line': light ? '#dbe3ed' : '#243247', '--blue': light ? '#286ac0' : '#79b8ff',
-      '--green': '#6ad4b1', '--purple': '#bd9bfa', '--amber': '#edbd74', '--red': '#f48b98', '--cyan': '#76cdd6',
+      '--orange': '#dc6222', '--lime': '#729116', '--green': '#6ad4b1', '--purple': '#bd9bfa', '--amber': '#edbd74', '--red': '#f48b98', '--cyan': '#76cdd6',
     })[key];
   }}),
   localStorage: {
@@ -155,12 +160,21 @@ const context = {
   clearTimeout: id => timers.delete(id), setInterval() {}, AbortController,
   fetch: async (path, options) => {
     fixture.requests.push(path);
+    if (path === '/fleet') return {ok: true, json: async () => structuredClone(fixture.fleet)};
     if (path.startsWith('/settings/keepalive')) {
       if (options.method === 'PUT') fixture.keepalive.settings = JSON.parse(options.body);
       return {ok: true, json: async () => fixture.keepalive};
     }
     if (fixture.failed === 'all' || fixture.failed === 'history' && path.startsWith('/history')) throw Error('offline');
-    return {ok: true, json: async () => path.split('?')[0] === '/data' ? fixture.snapshot : fixture.history};
+    if (path.startsWith('/history')) {
+      if (!path.includes('&router=')) return {ok: true, json: async () => fixture.history};
+      const params = new URL(path, 'http://test').searchParams;
+      const name = params.get('router');
+      if (name === fixture.failedRouter) throw Error('offline');
+      const samples = fixture.byRouter?.get(name) ?? (name === 'cold' ? [] : fixture.history);
+      return {ok: true, json: async () => samples.slice(-Number(params.get('n')))};
+    }
+    return {ok: true, json: async () => fixture.snapshot};
   },
 };
 vm.createContext(context);
@@ -183,6 +197,12 @@ context.echarts.init = (element, theme, options) => {
   return chart;
 };
 context.echarts.getInstanceByDom = element => renderedCharts.get(element.attrs.id);
+if (input.editor) {
+  context.window = {
+    parent: {postMessage(data) {this.ready = data.type;}}, location: {href: 'http://127.0.0.1:8899/?embed=vscode&lang=zh-CN&theme=dark'},
+    addEventListener(event, callback) {this[event] = callback;},
+  };
+}
 const initialGlobals = Object.keys(context).sort();
 for (const script of input.scripts)
   if (script.id !== 'echarts-vendor') vm.runInContext(script.code, context);
@@ -190,6 +210,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 (async () => {
   await flush();
   const $ = id => elements.get(id);
+  const unavailable = (name = '') => allElements().find(e => e.dataset.unavailable === encodeURIComponent(name));
   const workerButton = url => allElements().find(element => element.dataset.worker === encodeURIComponent(url));
   const tick = async (delay = Number($('interval').value) * 1000) => {
     const [id, timer] = [...timers].find(([, timer]) => timer.delay === delay);
@@ -206,11 +227,12 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed to exercise the dashboard")
 class DashboardTests(unittest.TestCase):
     @staticmethod
-    def render_dashboard(name):
+    def render_dashboard(name, *, multiple=False, selected=None):
         config = MonitorConfig(host="router", interval=2, history_window=5)
-        app = create_dashboard({name: RouterTarget(config)})
+        names = ["first", 'second & "quoted"', "cold"] if multiple else [name]
+        app = create_dashboard({key: RouterTarget(config) for key in names})
         with TestClient(app) as client:
-            response = client.get("/")
+            response = client.get("/", params={"router": selected} if selected else None)
             response.raise_for_status()
             return DashboardParser(response.text)
 
@@ -218,8 +240,12 @@ class DashboardTests(unittest.TestCase):
     def setUpClass(cls):
         cls.dashboard = cls.render_dashboard("")
 
-    def evaluate(self, assertions, *, stored=None, blocked=False, dark=False, router=""):
-        dashboard = self.render_dashboard(router) if router else self.dashboard
+    def evaluate(
+        self, assertions, *, stored=None, blocked=False, dark=False, router="", multiple=False, selected=None, editor=False
+    ):
+        dashboard = (
+            self.render_dashboard(router, multiple=multiple, selected=selected) if router or multiple else self.dashboard
+        )
         result = subprocess.run(
             ["node", "-e", HARNESS.replace("ASSERTIONS", assertions)],
             input=json.dumps({
@@ -228,11 +254,64 @@ class DashboardTests(unittest.TestCase):
                 "stored": stored or {},
                 "blocked": blocked,
                 "dark": dark,
+                "editor": editor,
             }),
             text=True,
             capture_output=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr[-8000:])
+
+    def test_webview_follows_editor_without_changing_browser_preferences(self):
+        self.evaluate(
+            """
+assert.equal(root.dataset.embedded, 'vscode');
+assert.equal(root.lang, 'zh-CN');
+assert.equal(root.dataset.theme, 'dark');
+assert.ok(!$('theme').disabled);
+assert.equal($('theme').value, 'system');
+assert.equal($('theme-auto').textContent, '跟随编辑器');
+const host = context.window;
+assert.equal(host.parent.ready, 'rmon:ready');
+const data = {type: 'rmon:theme', theme: 'light'};
+host.message({source: {}, data});
+assert.equal(root.dataset.theme, 'dark');
+host.message({source: host.parent, data});
+assert.equal(root.dataset.theme, 'light');
+host.message({source: host.parent, data: {...data, theme: 'dark'}});
+assert.equal(root.dataset.theme, 'dark');
+const choose = theme => { $('theme').value = theme; $('theme').trigger('change'); };
+choose('light');
+assert.equal(root.dataset.theme, 'light');
+assert.equal(root.dataset.editorTheme, 'dark');
+assert.equal(stored['router-monitor-editor-theme'], 'light');
+choose('dark');
+host.message({source: host.parent, data});
+assert.equal(root.dataset.editorTheme, 'light');
+assert.equal(root.dataset.theme, 'dark');
+assert.equal(stored['router-monitor-editor-theme'], 'dark');
+assert.equal(stored['router-monitor-theme'], 'light');
+choose('system');
+assert.equal(root.dataset.theme, 'light');
+assert.equal(stored['router-monitor-editor-theme'], 'system');
+""",
+            editor=True,
+            dark=False,
+            stored={"router-monitor-theme": "light"},
+        )
+
+    def test_webview_restores_manual_theme_over_editor_and_system(self):
+        self.evaluate(
+            """
+assert.equal(root.dataset.theme, 'light');
+assert.equal($('theme').value, 'light');
+assert.equal(root.dataset.editorTheme, 'dark');
+media.handler();
+assert.equal(root.dataset.theme, 'light');
+""",
+            editor=True,
+            dark=True,
+            stored={"router-monitor-editor-theme": "light"},
+        )
 
     def test_preferences_initialize_and_follow_system_theme(self):
         for theme in ["light", "dark", "system"]:
@@ -259,6 +338,93 @@ assert.deepEqual(Object.keys(context).sort(), initialGlobals);
                 stored={"router-monitor-theme": "invalid", "router-monitor-language": "invalid"},
                 blocked=blocked,
             )
+
+    def test_keepalive_ignores_late_responses_after_switching_router(self):
+        self.evaluate(
+            r"""
+const open = () => {
+  $('settings-toggle').trigger('click');
+  return $('show-keepalive-settings').trigger('click');
+};
+const requests = [];
+const fetchDashboard = context.fetch;
+context.fetch = (path, options) => {
+  if (!path.startsWith('/settings/keepalive')) return fetchDashboard(path, options);
+  return new Promise(resolve => {
+    requests.push({path, method: options.method, finish: mode => resolve({
+      ok: true, json: async () => ({editable: true, supported: true, models: [], settings: {mode, keepalive_models: null}}),
+    })});
+  });
+};
+const first = open();
+const other = fixture.fleet[1].name;
+$('keepalive-router').value = other;
+const second = $('keepalive-router').trigger('change');
+requests[0].finish('adaptive');
+await first;
+assert.equal($('keepalive-fields').hidden, true);
+assert.equal($('save-keepalive').disabled, true);
+assert.equal(requests[1].path, '/settings/keepalive?router=' + encodeURIComponent(other));
+requests[1].finish('off');
+await second;
+assert.equal($('keepalive-mode').value, 'off');
+assert.equal($('keepalive-fields').hidden, false);
+assert.equal($('save-keepalive').disabled, false);
+fixture.fleet = fixture.fleet.filter(target => target.name !== other);
+await tick();
+assert.equal($('keepalive-router').value, 'first');
+assert.equal($('keepalive-settings').hidden, true);
+assert.equal($('save-keepalive').disabled, true);
+$('keepalive-settings').trigger('submit');
+assert.equal(requests.length, 2);
+const reload = $('show-keepalive-settings').trigger('click');
+assert.equal(requests[2].path, '/settings/keepalive?router=first');
+fixture.snapshot.router_url = 'http://replacement:2730';
+await tick();
+requests[2].finish('off');
+await reload;
+assert.equal($('save-keepalive').disabled, true);
+const retry = $('show-keepalive-settings').trigger('click');
+requests[3].finish('off');
+await retry;
+assert.equal($('save-keepalive').disabled, false);
+$('keepalive-router').value = '';
+$('keepalive-settings').trigger('submit');
+assert.equal(requests.length, 4);
+assert.equal($('save-keepalive').disabled, true);
+""",
+            multiple=True,
+        )
+
+    def test_keepalive_rejects_a_replaced_router_before_the_next_poll(self):
+        self.evaluate(
+            r"""
+fixture.keepalive = {
+  editable: true, supported: true, models: [], router_url: 'http://before:2730',
+  settings: {mode: 'off', keepalive_models: null},
+};
+$('settings-toggle').trigger('click');
+await $('show-keepalive-settings').trigger('click');
+const fetchDashboard = context.fetch;
+let expected;
+context.fetch = (path, options) => {
+  if (options.method !== 'PUT') return fetchDashboard(path, options);
+  expected = options.headers['X-Router-URL'];
+  return {ok: false, status: 409};
+};
+await $('keepalive-settings').trigger('submit');
+assert.equal(decodeURIComponent(expected), fixture.keepalive.router_url);
+assert.match($('keepalive-feedback').textContent, /address changed/);
+assert.equal($('save-keepalive').disabled, true);
+assert.equal($('keepalive-router').disabled, false);
+fixture.keepalive.router_url = 'http://after:2730';
+await $('show-keepalive-settings').trigger('click');
+assert.equal($('save-keepalive').disabled, false);
+await $('keepalive-settings').trigger('submit');
+assert.equal(decodeURIComponent(expected), fixture.keepalive.router_url);
+""",
+            multiple=True,
+        )
 
     def test_settings_load_and_apply_keepalive(self):
         self.evaluate(r"""
@@ -351,7 +517,7 @@ assert.deepEqual(fixture.keepalive.settings.keepalive_models, ['offline-model'])
 assert.match($('worker-rows').innerHTML, /healthy:4563/);
 assert.match($('worker-rows').innerHTML, /warning:4563/);
 assert.doesNotMatch($('worker-rows').innerHTML, /unavailable:4563/);
-assert.equal($('unhealthy-rows').hidden, true);
+assert.equal(unavailable().getAttribute('aria-expanded'), 'false');
 const groups = $('worker-rows').innerHTML.split('<tr class="worker-model">').slice(1);
 assert.equal(groups.length, 2);
 assert.match(groups[0], />a<\/span>[\s\S]*>1\/1<\/span>/);
@@ -369,11 +535,11 @@ assert.ok(modelA().indexOf('another:4563') < modelA().indexOf('healthy:4563'));
 allElements().find(element => element.dataset.key === 'url').trigger('click');
 assert.ok(modelA().indexOf('healthy:4563') < modelA().indexOf('another:4563'));
 assert.doesNotMatch(modelA(), /warning:4563/);
-$('unhealthy-toggle').focus();
-$('unhealthy-toggle').trigger('click');
-assert.equal(document.activeElement, $('unhealthy-toggle'));
-assert.match($('unhealthy-rows').innerHTML, />b<\/td>/);
-assert.match($('unhealthy-rows').innerHTML, /unavailable:4563/);
+unavailable().focus();
+unavailable().trigger('click');
+assert.equal(document.activeElement, unavailable());
+assert.match($('worker-rows').innerHTML, />b<\/td>/);
+assert.match($('worker-rows').innerHTML, /unavailable:4563/);
 workerButton('http://warning:4563').focus();
 workerButton('http://warning:4563').trigger('click');
 await tick();
@@ -383,18 +549,19 @@ $('model').value = 'b'; $('model').trigger('change');
 $('language').value = 'zh-CN'; $('language').trigger('change');
 assert.equal($('model').value, 'b');
 assert.equal($('worker-rows').innerHTML.split('<tr class="worker-model">').length, 2);
-assert.match($('worker-rows').innerHTML, />b<\/span>[\s\S]*>总计<\/span>[\s\S]*>0\/2<\/span>/);
+assert.match($('worker-rows').innerHTML, />b<\/span>[\s\S]*>0\/2<\/span>/);
+assert.doesNotMatch($('worker-rows').innerHTML, />总计<|>Worker 数</);
 assert.equal($('status').textContent, '实时');
-assert.equal($('unhealthy-rows').hidden, false);
+assert.equal(unavailable().getAttribute('aria-expanded'), 'true');
 assert.match($('worker-rows').innerHTML, /请求成功率 70%/);
 assert.doesNotMatch($('worker-rows').innerHTML, /healthy:4563/);
 assert.equal(stored['router-monitor-language'], 'zh-CN');
 $('theme').value = 'light'; $('theme').trigger('change');
 assert.equal(root.dataset.theme, 'light');
 assert.equal(stored['router-monitor-theme'], 'light');
-$('search').value = 'missing'; $('search').trigger('input');
+$('search').value = 'router:2730'; $('search').trigger('input');
 assert.match($('worker-rows').innerHTML, /无匹配项/);
-assert.equal($('unhealthy-group').hidden, true);
+assert.equal(unavailable(), undefined);
 """)
 
     def test_collapsed_model_keeps_live_totals_and_independent_worker_state(self):
@@ -407,13 +574,13 @@ fixture.snapshot.worker_rows[2].queue_latency_s = 2.5;
 fixture.snapshot.worker_rows[2].counter_window = {retract_delta: 4};
 await tick();
 workerButton('http://warning:4563').trigger('click');
-$('unhealthy-toggle').trigger('click');
+unavailable().trigger('click');
 toggle('b').trigger('click');
 assert.equal(toggle('b').getAttribute('aria-expanded'), 'false');
 assert.equal(toggle('a').getAttribute('aria-expanded'), 'true');
 assert.match(html(), /healthy:4563/);
 assert.doesNotMatch(html(), /warning:4563|Request success/);
-assert.doesNotMatch($('unhealthy-rows').innerHTML, /unavailable:4563/);
+assert.doesNotMatch($('worker-rows').innerHTML, /unavailable:4563/);
 assert.match(html(), />1,000<\/td>/);
 assert.match(html(), />2.5<\/td>/);
 assert.match(html(), />7<\/td>/);
@@ -444,7 +611,7 @@ const order = [...$('trends').innerHTML.matchAll(/data-chart="([^"]+)"/g)].map(m
 assert.equal(order[0], 'running');
 assert.equal(new Set(order).size, renderedCharts.size);
 assert.equal(order.length, renderedCharts.size);
-assert.ok(!order.includes('gone'));
+assert.ok(!order.includes('gone') && !order.includes('abort'));
 const grid = $('trends');
 grid.children = order.map(chart => new Element({'data-chart': chart}));
 grid.style = {setProperty(key, value) { this[key] = value; }};
@@ -456,7 +623,7 @@ assert.deepEqual(JSON.parse(stored['router-monitor-trends']), {width: 444, order
 """,
             stored={
                 "router-monitor-collapsed:": '["a"]',
-                "router-monitor-trends": '{"order":["running","gone","running"],"width":360}',
+                "router-monitor-trends": '{"order":["abort","running","gone","running"],"width":360}',
             },
         )
 
@@ -467,25 +634,86 @@ for (const [ranks, level, english, chinese] of [
   [7, 0, 'Rank unhealthy', 'rank 不健康'],
   [8, 1, 'Slow compute', '计算慢'],
   [8, 89, 'Slow compute', '计算慢'],
-  [8, 90, 'High request error rate', '请求错误率高'],
-  [8, 99.9, 'High request error rate', '请求错误率高'],
+  [8, 90, 'healthy', '健康'],
+  [8, 99.9, 'healthy', '健康'],
   [8, 100, 'Suspected stall', '疑似卡住'],
-  [7, 91, 'Rank unhealthy · High request error rate', 'rank 不健康 · 请求错误率高'],
-  [8, null, 'High request error rate', '请求错误率高'],
+  [7, 91, 'Rank unhealthy', 'rank 不健康'],
+  [8, null, 'healthy', '健康'],
 ]) {
   worker.healthy_ranks = ranks;
   worker.health_level = level;
+  worker.slow_compute = level > 0 && level < 90;
+  worker.status = ranks === 8 && !worker.slow_compute && level < 100 ? 'healthy' : 'unhealthy';
   for (const [language, label] of [['en', english], ['zh-CN', chinese]]) {
     $('language').value = language; $('language').trigger('change');
     assert.ok($('worker-rows').innerHTML.includes('>' + label + '</span>'), label);
-    const title = language === 'en' ? ranks + '/8 healthy ranks' : ranks + '/8 个健康 rank';
-    assert.ok($('worker-rows').innerHTML.includes('title="' + title + '">' + ranks + '/8</span>'));
+    const title = language === 'en' ? 'Healthy ranks' : '健康 rank';
+    const html = $('worker-rows').innerHTML;
+    assert.ok(html.includes('>' + title + '</span><b>' + ranks + '/8</b>'));
+    assert.equal(html.includes('>' + ranks + '/8</span>'), ranks < 8);
   }
 }
 assert.match($('worker-rows').innerHTML, /健康/);
-$('unhealthy-toggle').trigger('click');
-assert.match($('unhealthy-rows').innerHTML, /rank 不健康/);
+unavailable().trigger('click');
+assert.match($('worker-rows').innerHTML, /rank 不健康/);
 """)
+
+    def test_health_tooltip_reports_coverage_without_abort_metrics(self):
+        self.evaluate(r"""
+const html = () => $('worker-rows').innerHTML;
+const [one, two] = fixture.snapshot.worker_rows;
+one.counter_window = {abort_delta: 1};
+two.counter_window = {abort_delta: 2};
+fixture.snapshot.worker_rows[2].model = 'offline';
+Object.assign(fixture.snapshot.by_model_stats.a, {ranks: 8, healthy_ranks: 8, metrics_workers: 1});
+await tick();
+assert.match(html(), /tabindex="0" data-health-key="[^"]+" aria-describedby="[^"]+"/);
+assert.match(html(), /role="tooltip" hidden>.*Healthy workers<\/span><b>1\/1<\/b>/);
+assert.match(html(), /Reporting metrics<\/span><b>1\/1<\/b>/);
+assert.match(html(), /Healthy ranks<\/span><b>0\/8<\/b><span>Reporting metrics<\/span><b>0\/1<\/b>/);
+assert.doesNotMatch(html(), /abort|request-warning/i);
+assert.ok(!renderedCharts.has('plot-abort'));
+$('language').value = 'zh-CN'; $('language').trigger('change');
+assert.match(html(), /健康 rank<\/span><b>8\/8<\/b>/);
+assert.match(html(), /指标上报<\/span><b>1\/1<\/b>/);
+assert.doesNotMatch(html(), /中止|abort/i);
+""")
+
+    def test_single_model_router_keeps_diagnostics_without_duplicate_totals(self):
+        self.evaluate(
+            r"""
+const html = () => $('worker-rows').innerHTML;
+const worker = fixture.snapshot.worker_rows[0];
+fixture.snapshot.worker_rows = [worker];
+Object.assign(worker, {model: 'model <one>', hit_pct: 0, hit_ranks: [0, null, 96.3],
+  dp_metrics: [{rank: '2', batch_hit_pct: 96.3}]});
+Object.assign(fixture.snapshot.summary, {metrics_workers: 3, healthy_ranks: 24, health_missing_workers: 0});
+fixture.fleet = [fixture.fleet[0], fixture.fleet[2]];
+await tick();
+assert.match(html(), /<small>model &lt;one&gt;<\/small>/);
+assert.doesNotMatch(html(), /class="worker-model"/);
+assert.match(html(), /title="DP · 0 \/ — \/ 96.3%">0<\/span>/);
+assert.equal($('prefill-header').hidden, true);
+assert.doesNotMatch($('balance').innerHTML, /Metrics|healthy ranks/);
+assert.match($('workers-title').title, /Metrics 3\/3 · 24\/24 healthy ranks/);
+workerButton(worker.url).trigger('click');
+assert.match(html(), /colspan="11"/);
+assert.match(html(), />96.3<\/td>/);
+worker.hit_pct = null;
+worker.prefill_tokens = 0;
+await tick();
+assert.match(html(), />DP 0–96<\/span>/);
+delete worker.hit_ranks;
+await tick();
+assert.match(html(), />DP 96<\/span>/);
+assert.equal($('prefill-header').hidden, false);
+assert.match(html(), /colspan="12"/);
+$('window').value = '600'; await $('window').trigger('change');
+assert.equal($('history-note').textContent, 'Last 10 h');
+""",
+            multiple=True,
+            selected="first",
+        )
 
     def test_gateway_identity_deployments_and_unknown_rank_health(self):
         self.evaluate(r"""
@@ -510,7 +738,7 @@ assert.doesNotMatch($('worker-rows').innerHTML, /\{healthy\}|\{total\}/);
 $('language').value = 'zh-CN'; $('language').trigger('change');
 assert.equal($('workers-title').textContent, '模型部署');
 assert.match($('worker-rows').innerHTML, /上游不健康/);
-assert.match($('worker-rows').innerHTML, /title="未提供 rank 健康状态">—/);
+assert.match($('worker-rows').innerHTML, />未提供 rank 健康状态</);
 """)
 
     def test_polling_renders_trends_and_retains_data_during_connection_failure(self):
@@ -555,7 +783,7 @@ const countAxis = renderedCharts.get('plot-running').getOption().yAxis[0];
 assert.equal(countAxis.minInterval, 1);
 assert.ok(Number.isInteger(countAxis.max({min: 0, max: 3})));
 
-assert.equal($('history-count').textContent, '2 samples');
+assert.equal($('history-note').title, '2 samples');
 const plots = [...elements].filter(([id]) => id.startsWith('plot-'));
 for (const [, plot] of plots) {
   assert.match(plot.innerHTML, /<svg/);
@@ -589,7 +817,10 @@ for (const [failure, message] of [
   assert.equal($('notice').hidden, false);
   assert.equal($('status').textContent, 'Disconnected');
   assert.equal($('notice-text').textContent, message);
-  assert.equal($('history-count').textContent, '2 samples');
+  $('dismiss-notice').trigger('click');
+  await tick();
+  assert.equal($('notice').hidden, true);
+  assert.equal($('history-note').title, '2 samples');
   assert.match($('worker-rows').innerHTML, /warning:4563/);
 }
 fixture.snapshot.prom_ok = true;
@@ -598,13 +829,303 @@ await tick();
 assert.equal($('status').textContent, 'Live');
 assert.equal($('notice').hidden, true);
 $('health').value = 'unhealthy'; $('health').trigger('change');
-assert.equal($('unhealthy-rows').hidden, false);
+assert.equal(unavailable().getAttribute('aria-expanded'), 'true');
 assert.match($('worker-rows').innerHTML, /warning:4563/);
 await tick();
 assert.deepEqual(fixture.requests.slice(-2), ['/data', '/history?n=3615']);
 assert.equal($('status').textContent, 'Live');
 """,
             stored={"router-monitor-window": "180"},
+        )
+
+    def test_router_tree_isolates_identical_workers_and_keeps_live_totals(self):
+        self.evaluate(
+            r"""
+const other = 'second & "quoted"';
+const html = () => $('worker-rows').innerHTML;
+const toggle = name => allElements().find(e => e.dataset.routerToggle === encodeURIComponent(name));
+const scoped = (name, key, value) => allElements().find(e =>
+  e.dataset.scope === encodeURIComponent(name) && e.dataset[key] === encodeURIComponent(value));
+assert.deepEqual(fixture.requests, ['/fleet', '/history?n=150&router=first',
+  '/history?n=60&router=' + encodeURIComponent(other), '/history?n=300&router=cold']);
+assert.equal(html().match(/<code class="router-address">router:2730<\/code>/g).length, 2);
+fixture.fleet[1].snapshot.router_url = 'https://[2001:db8::1]/proxy';
+await tick();
+assert.match(html(), /<code class="router-address">\[2001:db8::1\]:443<\/code>/);
+$('search').value = '[2001:db8::1]:443'; $('search').trigger('input');
+assert.doesNotMatch(html(), />first<|>cold</);
+$('search').value = ''; $('search').trigger('input');
+assert.equal(html().match(/class="worker-router"/g).length, 3);
+assert.match(html(), /second &amp; &quot;quoted&quot;/);
+assert.doesNotMatch(html(), /class="worker-model"/);
+assert.match(html(), /Connecting/);
+assert.deepEqual($('model').options.map(o => o.value), ['', 'a', 'b']);
+const otherData = fixture.fleet[1].snapshot;
+otherData.summary.tps = 2305;
+otherData.worker_rows[0].queue_latency_s = 3.5;
+otherData.worker_rows[1].counter_window.retract_delta = 42;
+await tick();
+assert.match(html(), /title="2\/3 observed">2,305<\/span>/);
+assert.match(html(), />3.5<\/span>/);
+assert.match(html(), />42<\/span>/);
+const tps = allElements().find(e => e.dataset.key === 'gen_tps');
+tps.trigger('click');
+const order = () => allElements().filter(e => e.dataset.routerToggle).map(e => decodeURIComponent(e.dataset.routerToggle));
+assert.deepEqual(order(), ['first', other, 'cold']);
+tps.trigger('click');
+assert.deepEqual(order(), [other, 'first', 'cold']);
+toggle('first').trigger('click');
+toggle(other).focus();
+toggle(other).trigger('click');
+assert.equal(document.activeElement, toggle(other));
+assert.equal(html().match(/class="worker-model"/g).length, 4);
+scoped(other, 'worker', 'http://warning:4563').trigger('click');
+unavailable(other).trigger('click');
+scoped(other, 'modelToggle', 'a').trigger('click');
+assert.equal(scoped('first', 'modelToggle', 'a').getAttribute('aria-expanded'), 'true');
+assert.equal(unavailable('first').getAttribute('aria-expanded'), 'false');
+assert.deepEqual(JSON.parse(stored['router-monitor-collapsed:router=' + encodeURIComponent(other)]), ['a']);
+await tick();
+assert.equal(html().match(/Request success 70%/g).length, 1);
+assert.equal(html().match(/unavailable:4563/g).length, 1);
+toggle(other).trigger('click');
+assert.doesNotMatch(html(), /Request success|unavailable:4563/);
+$('search').value = 'second'; $('search').trigger('input');
+assert.doesNotMatch(html(), />first<|>cold</);
+assert.match(html(), /Request success/);
+$('search').value = ''; $('search').trigger('input');
+assert.equal(toggle(other).getAttribute('aria-expanded'), 'false');
+$('health').value = 'healthy'; $('health').trigger('change');
+assert.match(html(), /title="2\/3 observed">2,305<\/span>/);
+assert.doesNotMatch(html(), /warning:4563|>cold</);
+$('health').value = ''; $('health').trigger('change');
+fixture.fleet[2].snapshot = {ts: '2026-10-25 12:00:01', registry_ok: false};
+await tick();
+assert.match(html(), /Registry unavailable/);
+assert.match(html(), /healthy:4563/);
+""",
+            multiple=True,
+        )
+
+    def test_fleet_overview_combines_live_observations_independently_of_the_open_router(self):
+        self.evaluate(
+            r"""
+const second = fixture.fleet[1].snapshot;
+const toggle = name => allElements().find(e => e.dataset.routerToggle === encodeURIComponent(name));
+const cards = () => [...$('cards').innerHTML.matchAll(/class="value">([^<]+)/g)].map(m => m[1].trim());
+const name = fixture.fleet[1].name;
+assert.equal(toggle(name).getAttribute('aria-expanded'), 'true');
+assert.equal(toggle('first').getAttribute('aria-expanded'), 'false');
+assert.doesNotMatch($('worker-rows').innerHTML, /data-overview|aria-current|router-overview/);
+assert.equal(Number($('interval').value), 1);
+fixture.snapshot.rps = 3;
+fixture.snapshot.age_seconds = 1;
+fixture.snapshot.registry_scope = second.registry_scope = 'deployments';
+second.rps = 7;
+Object.assign(second.summary, {tps: 2500, running: 9, waiting: 4, kv_pct: 78, healthy_workers: 2});
+for (const [s, cached, prompt, ttft, n, running] of [
+  [fixture.snapshot, 1, 10, 10, 1, [0, 1, 2]],
+  [second, 81, 90, 50, 3, [1, 2, 6]],
+]) {
+  s.worker_rows.forEach((row, index) => row.running = running[index]);
+  Object.assign(s.worker_rows[0], {
+    hit_cached_tokens: cached, hit_prompt_tokens: prompt,
+    counter_window: {ttft_mean_ms: ttft, ttft_mean_ms_count: n},
+  });
+}
+await tick();
+assert.equal($('endpoint').textContent, '2/3 routers reporting · 10 req/s');
+assert.equal($('workers-title').textContent, 'Deployment fleet');
+assert.match($('cards').innerHTML, /Healthy deployments/);
+assert.match($('updated').title, /Snapshot age: 0 s/);
+assert.deepEqual(cards(), ['4K', '12 / 4', '3 / 6', '82', '40', '78']);
+assert.match($('balance').innerHTML, /Load ratio 3×/);
+assert.match($('balance').innerHTML, /Metrics 4\/6/);
+assert.match($('balance').innerHTML, /32\/48 healthy ranks/);
+const load = renderedCharts.get('plot-running');
+load.dispatchAction({type: 'dataZoom', start: 25, end: 75});
+const before = $('cards').innerHTML;
+toggle(name).trigger('click');
+$('search').value = 'first'; $('search').trigger('input');
+assert.equal($('cards').innerHTML, before);
+assert.equal(load.getOption().dataZoom[0].start, 25);
+$('settings-toggle').trigger('click');
+fixture.keepalive = {editable: false, supported: false, models: [], settings: {mode: 'off', keepalive_models: null}};
+await $('show-keepalive-settings').trigger('click');
+assert.equal($('keepalive-router').value, name);
+$('keepalive-router').value = 'first';
+await $('keepalive-router').trigger('change');
+assert.equal(fixture.requests.at(-1), '/settings/keepalive?router=first');
+assert.equal($('cards').innerHTML, before);
+second.age_seconds = 30;
+await tick();
+assert.deepEqual(cards(), ['1.5K', '3 / 0', '1 / 3', '10', '10', '25']);
+fixture.snapshot.registry_ok = false;
+await tick();
+assert.equal($('endpoint').textContent, '0/3 routers reporting · 3 req/s');
+assert.deepEqual(cards(), ['—', '— / —', '— / —', '—', '—', '—']);
+$('language').value = 'zh-CN'; $('language').trigger('change');
+assert.match($('endpoint').textContent, /0\/3 个 Router/);
+assert.doesNotMatch($('worker-rows').innerHTML, />\s*(当前|概览)\s*</);
+""",
+            multiple=True,
+            selected='second & "quoted"',
+        )
+
+    def test_same_model_keeps_distinct_router_patterns_when_a_source_disappears(self):
+        self.evaluate(
+            r"""
+const plot = renderedCharts.get('plot-running');
+const pattern = name => plot.getOption().series.find(s => s?.id === JSON.stringify([name, 'a'])).lineStyle.type;
+fixture.fleet.push(...['third', 'fourth'].map(name => ({name, interval: 2, snapshot: fixture.snapshot})));
+await tick();
+const routers = fixture.fleet.filter(t => t.name !== 'cold').map(t => t.name);
+const before = routers.map(pattern);
+assert.equal(new Set(before.map(p => JSON.stringify(p))).size, 4);
+fixture.byRouter = new Map([['first', []]]);
+await tick();
+assert.deepEqual(routers.slice(1).map(pattern), before.slice(1));
+assert.doesNotMatch($('plot-running').innerHTML, /NaN/);
+""",
+            multiple=True,
+        )
+
+    def test_fleet_trends_keep_live_samples_until_history_recovers(self):
+        self.evaluate(
+            r"""
+const start = fixture.history[0].at;
+const chart = renderedCharts.get('plot-running');
+const values = () => chart.getOption().series.find(s => s?.id === JSON.stringify(['first', 'a'])).data;
+fixture.byRouter = new Map([['first', fixture.history.slice(-1)]]);
+await tick();
+assert.doesNotMatch($('plot-running').innerHTML, /NaN/);
+fixture.failed = 'history';
+fixture.snapshot.collected_at = start + 6;
+await tick();
+await tick();
+assert.equal($('history-warning').hidden, false);
+assert.equal(values().length, 2);
+assert.equal(values().at(-1)[0], (start + 6) * 1000);
+fixture.failed = null;
+fixture.byRouter.set('first', [0, 2, 4, 6].map(offset => ({
+  at: start + offset, by_model: fixture.snapshot.by_model_stats,
+})));
+await tick();
+assert.equal(values().length, 4);
+assert.equal($('history-warning').hidden, true);
+""",
+            multiple=True,
+        )
+
+    def test_fleet_changes_without_new_samples_and_gaps_in_comparison_tooltips(self):
+        self.evaluate(
+            r"""
+const [first, second] = fixture.fleet;
+const chart = renderedCharts.get('plot-running');
+const sample = (at, running) => ({at, by_model: {a: {running}}});
+fixture.byRouter = new Map([
+  [first.name, [sample(100, 42), sample(120, 77)]],
+  [second.name, [sample(101, 3), sample(119, 4)]],
+]);
+first.snapshot.collected_at = 120;
+second.snapshot.collected_at = 119;
+await tick();
+const tooltip = chart.getOption().tooltip[0].formatter;
+assert.match(tooltip([{axisValue: 101000}]), /<b>42<\/b>/);
+assert.match(tooltip([{axisValue: 119000}]), /<b>77<\/b>/);
+assert.doesNotMatch(tooltip([{axisValue: 110000}]), /<b>42<\/b>|<b>77<\/b>/);
+fixture.requests = [];
+fixture.fleet = [first, fixture.fleet[2]];
+await tick();
+assert.deepEqual(fixture.requests, ['/fleet']);
+assert.equal(chart.getOption().series.filter(Boolean).length, 1);
+assert.match($('trend-legend').innerHTML, />first<\/span>/);
+assert.match($('trend-legend').innerHTML, /title="a · first"/);
+assert.doesNotMatch($('trend-legend').innerHTML, /second/);
+assert.equal(Number($('interval').value), 3.5);
+""",
+            multiple=True,
+            stored={"router-monitor-interval": "3.5"},
+        )
+
+    def test_fleet_curves_share_model_colors_and_compare_independent_clocks(self):
+        self.evaluate(
+            r"""
+const other = fixture.fleet[1].name;
+const load = renderedCharts.get('plot-running');
+const active = () => load.getOption().series.filter(Boolean);
+const keys = attr => allElements().filter(e => attr in e.dataset);
+const a1 = JSON.stringify(['first', 'a']), a2 = JSON.stringify([other, 'a']);
+const get = id => active().find(item => item.id === id);
+assert.equal(active().length, 4);
+assert.equal(get(a1).itemStyle.color, '#aa9911');
+assert.equal(get(a1).itemStyle.color, get(a2).itemStyle.color);
+assert.notEqual(get(a1).lineStyle.type, get(a2).lineStyle.type);
+assert.notEqual(active()[1].itemStyle.color, '#aa9911');
+assert.notEqual(active()[1].itemStyle.color, 'bad');
+assert.equal(keys('colorIndex').length, 4);
+const picker = keys('colorIndex')[2];
+picker.value = '#123abc'; picker.trigger('change');
+assert.equal(JSON.parse(stored['router-monitor-model-colors']).a, '#123abc');
+for (const plot of renderedCharts.values()) {
+  const same = plot.getOption().series.filter(item => [a1, a2].includes(item.id));
+  assert.equal(same.length, 2);
+  assert.ok(same.every(item => item.itemStyle.color === '#123abc'));
+}
+const toggle = keys('seriesIndex')[0];
+toggle.trigger('click');
+assert.equal(get(a1), undefined);
+assert.ok(get(a2));
+await tick();
+assert.equal(get(a1), undefined);
+toggle.trigger('click');
+assert.equal(get(a1).itemStyle.color, '#123abc');
+$('theme').value = 'light'; $('theme').trigger('change');
+assert.equal(get(a1).itemStyle.color, '#123abc');
+$('reset-colors').trigger('click');
+assert.equal(get(a1).itemStyle.color, '#286ac0');
+assert.equal($('reset-colors').hidden, true);
+const at = fixture.history[0].at;
+fixture.byRouter = new Map([[other, [1, 13].map(offset => ({
+  at: at + offset, by_model: {a: {running: 95}},
+}))]]);
+await tick();
+assert.equal(get(a1).data.length, 2);
+assert.equal(get(a2).data.length, 2);
+assert.equal(load.getOption().xAxis[0].min, at * 1000);
+assert.equal(load.getOption().xAxis[0].max, (at + 13) * 1000);
+const tooltip = load.getOption().tooltip[0].formatter;
+const first = tooltip([{axisValue: at * 1000}]);
+assert.match(first, /<b>95<\/b>/);
+assert.match(first, /<b>1<\/b>/);
+assert.match(first, /second &amp; &quot;quoted&quot;/);
+assert.doesNotMatch(tooltip([{axisValue: (at + 13) * 1000}]), /<b>1<\/b>/);
+fixture.failedRouter = other;
+fixture.snapshot.collected_at = at + 4;
+await tick();
+assert.equal(get(a1).data.length, 3);
+assert.equal(get(a2).data.length, 2);
+assert.equal($('history-warning').hidden, false);
+assert.match($('history-warning').textContent, /second/);
+assert.equal($('status').textContent, 'Partial connection'); // The cold Router has no snapshot yet.
+fixture.failedRouter = undefined;
+fixture.fleet[1].snapshot.collected_at = at + 13;
+fixture.requests = [];
+await tick();
+assert.equal($('history-warning').hidden, true);
+assert.deepEqual(fixture.requests, ['/fleet']);
+assert.equal(get(a1).data.length, 3);
+fixture.snapshot.collected_at = at + 8;
+fixture.history = [0, 2, 4, 6, 8].map(offset => ({at: at + offset, by_model: fixture.snapshot.by_model_stats}));
+await tick();
+assert.ok(fixture.requests.includes('/history?n=4&router=first'));
+assert.equal(get(a1).data.length, 5);
+$('window').value = '10'; await $('window').trigger('change');
+assert.ok(fixture.requests.includes('/history?n=300&router=first'));
+assert.ok(fixture.requests.includes('/history?n=120&router=' + encodeURIComponent(other)));
+""",
+            multiple=True,
+            stored={"router-monitor-model-colors": '{"a":"#aa9911","b":"bad"}'},
         )
 
     def test_single_named_router_scopes_requests_and_collapsed_models(self):
@@ -625,7 +1146,7 @@ assert.equal(fixture.requests.at(-1), '/settings/keepalive?' + scope);
     def test_charts_preserve_zoom_selection_theme_and_gaps(self):
         self.evaluate(r"""
 const load = renderedCharts.get('plot-running');
-assert.equal(renderedCharts.size, 15);
+assert.equal(renderedCharts.size, 14);
 for (const chart of renderedCharts.values()) {
   const series = chart.getOption().series;
   assert.deepEqual(Array.from(series, item => item.id), ['a', 'b']);
@@ -700,6 +1221,71 @@ assert.deepEqual(ids('plot-kv'), ['a', 'unknown']);
 assert.equal(chart.getOption().series[1].data.at(-1)[1], 0);
 """)
 
+    def test_trend_visibility_highlight_and_hover(self):
+        self.evaluate(r"""
+const running = renderedCharts.get('plot-running');
+const chart = renderedCharts.get('plot-prefill');
+const toggles = allElements().filter(el => 'seriesIndex' in el.dataset);
+const actions = [];
+for (const plot of [running, chart]) {
+  const dispatch = plot.dispatchAction.bind(plot);
+  plot.dispatchAction = (event, options) => {
+    actions.push([event.type, event.seriesId]);
+    dispatch(event, options);
+  };
+}
+toggles[0].trigger('mouseenter');
+toggles[0].trigger('mouseleave');
+assert.deepEqual(actions, [['highlight', 'a'], ['highlight', 'a'], ['downplay', 'a'], ['downplay', 'a']]);
+const tooltip = running.getOption().tooltip[0];
+const html = tooltip.formatter([1, 12, null].map((value, i) => ({
+  axisValue: 1792900800000, value: [1792900800000, value], seriesName: 'model' + i, color: 'blue',
+})));
+assert.match(html, /model1.*model0.*model2/);
+assert.match(html, /<b>—<\/b>/);
+for (const toggle of toggles) toggle.trigger('click');
+assert.equal($('trend-running').hidden, false);
+assert.equal(running.getOption().title[0].text, 'All series hidden');
+toggles[0].trigger('click');
+assert.ok(running.getOption().series.find(Boolean).areaStyle.color.colorStops);
+toggles[1].trigger('click');
+assert.ok(running.getOption().series.filter(Boolean).every(item => !item.areaStyle));
+
+fixture.history = [0, 300].map(offset => ({
+  at: 1792900800 + offset, by_model: {a: {running: 0, prefill_tokens: null}},
+}));
+await tick();
+assert.equal($('trend-running').hidden, false);
+assert.equal($('trend-prefill').hidden, false);
+assert.equal(chart.getOption().title[0].show, true);
+assert.match($('plot-prefill').innerHTML, /No data in this time range/);
+assert.equal(chart.getOption().series.filter(Boolean).length, 0);
+assert.equal(chart.getOption().xAxis[0].show, false);
+assert.equal(chart.getOption().dataZoom[1].show, false);
+assert.equal($('latest-prefill').textContent, '');
+assert.equal($('latest-running').textContent, '0');
+assert.equal(running.getOption().legend[0].show, false);
+assert.equal(running.getOption().title[0].show, false);
+const format = running.getOption().xAxis[0].axisLabel.formatter;
+assert.match(format(1792900800000), /^\d\d:\d\d$/);
+running.dispatchAction({type: 'dataZoom', start: 20, end: 40});
+assert.match(format(1792900800000), /^\d\d:\d\d:\d\d$/);
+fixture.history.at(-1).by_model.a.prefill_tokens = 0;
+await tick();
+assert.equal($('trend-prefill').hidden, false);
+assert.equal(chart.getOption().title[0].show, false);
+assert.equal($('latest-prefill').textContent, '0');
+assert.equal(chart.getOption().dataZoom[0].start, 20);
+fixture.history = [];
+await tick();
+$('language').value = 'zh-CN'; $('language').trigger('change');
+for (const [id, plot] of renderedCharts) {
+  assert.equal($(id.replace('plot-', 'trend-')).hidden, false);
+  assert.match($(id).innerHTML, /当前时段无数据/);
+  assert.equal(plot.getOption().series.filter(Boolean).length, 0);
+}
+""")
+
     def test_chart_units_follow_data_magnitude(self):
         self.evaluate(r"""
 for (const [value, label, formatted] of [
@@ -728,6 +1314,33 @@ const last = fixture.history.at(-1);
 last.by_model = {...last.by_model, a: {...last.by_model.a, tps: null}};
 await tick();
 assert.equal(throughput.getOption().legend[0].formatter('a'), 'a  —');
+""")
+
+    def test_distinct_axis_ticks_and_disconnected_samples(self):
+        self.evaluate(r"""
+fixture.history = [0, 1, 2].map(i => ({
+  at: 1792900800 + i * 30,
+  by_model: {a: {running: 1000 + i, success_pct: 99.996 + i * 0.002, ttft_mean_ms: 120000 + i}},
+}));
+await tick();
+for (const [key, first, second] of [['running', 1000, 1001], ['success', 99.996, 99.998], ['ttft', 120000, 120001]]) {
+  const plot = renderedCharts.get('plot-' + key).getOption();
+  const format = plot.yAxis[0].axisLabel.formatter;
+  assert.notEqual(format(first), format(second));
+  assert.equal(plot.series.find(Boolean).showSymbol, true);
+}
+for (const row of fixture.history)
+  row.by_model = {a: {running: 1000}, b: {running: 1001}};
+await tick();
+const format = renderedCharts.get('plot-running').getOption().yAxis[0].axisLabel.formatter;
+assert.notEqual(format(1000), format(1001));
+for (const [i, row] of fixture.history.entries())
+  row.by_model = {a: {running: 1 + i}, b: {running: 1000000 + i}};
+await tick();
+const plot = renderedCharts.get('plot-running');
+plot.dispatchAction({type: 'legendUnSelect', name: 'b'});
+const extent = plot.getModel().getComponent('yAxis').axis.scale.getExtent();
+assert.ok(extent[1] >= 3 && extent[1] < 10, extent);
 """)
 
     def test_short_metric_gaps_have_dashed_links_but_outages_do_not(self):

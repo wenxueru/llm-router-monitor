@@ -127,6 +127,9 @@ class WorkerMetricsCollector:
             ]
             if observed:
                 detail[key] = reducer(sample["value"] for sample in observed) * scale
+                if key == "health_level":
+                    # A request warning on one rank can mask a slower rank in max().
+                    detail["slow_compute"] = any(0 < sample["value"] < 90 for sample in observed)
             for sample in observed:
                 rank = sample["labels"].get("dp_rank")
                 if rank is not None:

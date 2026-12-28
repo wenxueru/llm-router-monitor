@@ -40,7 +40,7 @@ flowchart TB
         keepalive -->|发布调度状态| store
     end
 
-    browser -->|"GET /、/data、/history"| web
+    browser -->|"GET /、/data、/fleet、/history"| web
     rich -->|展示实时指标| terminal
     collect -->|读取指标与注册记录| router
     collect -->|读取模型名与指标| workers
@@ -65,7 +65,7 @@ flowchart TB
 ## 运行流程
 
 1. 并行读取 Router 指标和注册记录，再读取 worker 模型和推理指标。采集器生成 worker 明细及模型汇总，按目标发布到 `SnapshotStore`。
-2. 浏览器轮询 `/data` 和 `/history`，用 `router=NAME` 选择目标。单目标模式同时更新终端。
+2. 浏览器轮询 `/fleet` 获取所有 Router 的快照，按各自的采样间隔从 `/history?router=NAME` 加载历史。后续刷新从快照追加采样，漏采时从历史接口补齐。单目标模式使用 `/data` 获取快照，同时更新终端。
 3. Prometheus 用采集时间戳保存 `/metrics` 的样本。导出包含采集标记和已有的指标值，包括零值。`/history` 按时间合并 Prometheus 样本和近期本地数据。
 4. 自适应保活单独轮询推理计数，热更新时延续静默期。模型不匹配清理使用 worker 直接报告的模型名。
 

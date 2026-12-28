@@ -50,18 +50,60 @@ function bindSettings() {
   const adaptiveFields = inputs.filter(input =>
     ["keepalive_traffic_poll_interval", "keepalive_max_interval"].includes(input.dataset.keepalive),
   );
-  const endpoint = "/settings/keepalive" + (routerQuery ? "?" + routerQuery : "");
+  const router = $("keepalive-router");
   const modeNotes = {
     off: "Keepalive is off.",
     adaptive: "Warm idle workers and pause for inference traffic.",
     unconditional: "Refill successful requests immediately to maintain concurrency, including during inference traffic.",
   };
-  let editable = false, busy = false;
-  let savedSettings;
+  let savedView, pending;
 
-  function setBusy(value) {
-    busy = value;
-    fields.disabled = save.disabled = busy || !editable;
+  async function requestSettings(settings) {
+    // An unselected <select> must never fall back to the server's first Router.
+    if (router && !router.value) {
+      resetSettings();
+      return;
+    }
+    const query = routerQuery(router?.value ?? CONFIG.router);
+    const endpoint = "/settings/keepalive" + (query ? "?" + query : "");
+    const request = readJSON(endpoint, settings && {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Router-URL": encodeURIComponent(savedView.router_url),
+      },
+      body: JSON.stringify(settings),
+    });
+    pending = request;
+    if (router) router.disabled = !!settings;
+    fields.disabled = save.disabled = true;
+    feedback(settings ? "Applying…" : "Loading keepalive settings…");
+    try {
+      const view = await request;
+      // A closed dialog can be reopened for another Router before this request settles.
+      if (pending !== request) return;
+      fill(view);
+      fields.hidden = false;
+      fields.disabled = save.disabled = !view.editable;
+      if (settings) feedback("Saved for this Router.", "success");
+      else if (!view.supported) feedback(view.editable ? "Turn off keepalive for this Router." : "Keepalive is available for SGLang Routers.");
+      else if (!view.editable) feedback("Open the local or forwarded dashboard to edit.");
+      else feedback("Changes last until Monitor restarts.");
+    } catch (error) {
+      if (pending !== request) return;
+      if (error.status === 409) {
+        resetSettings();
+        feedback("Router address changed. Reopen settings.", "error");
+        return;
+      }
+      fields.disabled = save.disabled = !settings;
+      feedback(settings ? "Could not apply keepalive settings." : "Could not load keepalive settings.", "error");
+    } finally {
+      if (pending === request) {
+        pending = undefined;
+        if (router) router.disabled = false;
+      }
+    }
   }
 
   function feedback(message, tone = "") {
@@ -89,63 +131,57 @@ function bindSettings() {
   }
 
   function fill(view) {
-    savedSettings = view.settings;
-    for (const input of inputs) input.value = String(savedSettings[input.dataset.keepalive]);
+    savedView = view;
+    for (const input of inputs) input.value = String(savedView.settings[input.dataset.keepalive]);
     for (const option of $("keepalive-mode").options)
       option.disabled = !view.supported && option.value !== "off";
     models.fill(view);
-    editable = view.editable;
     modeNote();
   }
 
+  function resetSettings() {
+    pending = savedView = undefined;
+    if (router) router.disabled = false;
+    fields.hidden = fields.disabled = save.disabled = true;
+  }
+  if (router) router.onchange = () => {
+    resetSettings();
+    return requestSettings();
+  };
+  keepalive.disabled = !!router;
   toggle.onclick = () => {
-    savedSettings = undefined;
+    resetSettings();
     showPanel(false);
     dialog.showModal();
     toggle.setAttribute("aria-expanded", "true");
   };
   $("settings-close").onclick = () => dialog.close();
   dialog.addEventListener("cancel", event => {
-    const hasDraft = savedSettings && (
+    const hasDraft = savedView && (
       models.hasDraft() || inputs.some(input =>
-        !input.disabled && input.value !== String(savedSettings[input.dataset.keepalive]),
+        !input.disabled && input.value !== String(savedView.settings[input.dataset.keepalive]),
       )
     );
-    if (busy || hasDraft) event.preventDefault();
+    if (pending || hasDraft) event.preventDefault();
   });
   dialog.addEventListener("close", () => {
     toggle.setAttribute("aria-expanded", "false");
     toggle.focus();
   });
   display.onclick = () => showPanel(false);
-  keepalive.onclick = async () => {
-    if (!form.hidden) return;
+  keepalive.onclick = () => {
     showPanel(true);
-    if (busy || savedSettings) return;
-    editable = false;
-    setBusy(true);
-    feedback("Loading keepalive settings…");
-    try {
-      const view = await readJSON(endpoint);
-      fill(view);
-      if (!view.supported) feedback(view.editable ? "Turn off keepalive for this Router." : "Keepalive is available for SGLang Routers.");
-      else if (!view.editable) feedback("Open the local or forwarded dashboard to edit.");
-      else feedback("Changes last until Monitor restarts.");
-    } catch {
-      feedback("Could not load keepalive settings.", "error");
-    } finally {
-      setBusy(false);
-    }
+    if (!pending && !savedView) return requestSettings();
   };
   $("keepalive-mode").onchange = modeNote;
   const advanced = $("keepalive-advanced");
   form.addEventListener("invalid", event => {
     if (advanced.contains(event.target)) advanced.open = true;
   }, true);
-  form.onsubmit = async event => {
+  form.onsubmit = event => {
     event.preventDefault();
-    if (!editable || busy) return;
-    const settings = {...savedSettings};
+    if (!savedView || save.disabled) return;
+    const settings = {...savedView.settings};
     if (models.hasDraft()) settings.keepalive_models = models.value();
     for (const input of inputs) {
       if (!input.disabled) {
@@ -156,19 +192,17 @@ function bindSettings() {
       feedback("Minimum tokens must be at most maximum tokens.", "error");
       return;
     }
-    setBusy(true);
-    feedback("Applying…");
-    try {
-      fill(await readJSON(endpoint, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(settings),
-      }));
-      feedback("Saved for this Router.", "success");
-    } catch {
-      feedback("Could not apply keepalive settings.", "error");
-    } finally {
-      setBusy(false);
+    return requestSettings(settings);
+  };
+
+  return function syncKeepaliveRouters(endpoints, replaced) {
+    const selected = router.value || CONFIG.router;
+    router.replaceChildren(...Array.from(endpoints.keys(), name => new Option(name, name)));
+    keepalive.disabled = !endpoints.size;
+    if (endpoints.has(selected)) router.value = selected;
+    if (replaced.has(selected)) {
+      resetSettings();
+      showPanel(false);
     }
   };
 }

@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
+from urllib.parse import unquote
 
 import httpx
 from fastapi import Request
@@ -37,8 +38,10 @@ def _keepalive_supported(target: RouterTarget, snapshot: dict) -> bool:
     )
 
 
-def _keepalive_view(settings: KeepaliveSettings, snapshot: dict, *, supported: bool, local: bool) -> dict:
+def _keepalive_view(target: RouterTarget, snapshot: dict, *, supported: bool, local: bool) -> dict:
+    settings = target.keepalive.settings()
     return {
+        "router_url": target.config.router_url,
         "settings": settings,
         "models": [model for model, workers in snapshot.get("by_model", {}).items() if workers and model != "unknown"],
         "supported": supported,
@@ -90,7 +93,8 @@ def create_dashboard(
         name, target = select_target(router)
         config = target.config
         return templates.get_template("dashboard.html").render(
-            routers=targets.keys(),
+            multiple_routers=len(targets) > 1,
+            open_selected=router is not None,
             selected_router=name,
             interval_ms=int(config.interval * 1000),
             collection_seconds=config.interval,
@@ -102,12 +106,40 @@ def create_dashboard(
         _, target = select_target(router)
         return JSONResponse(target.store.snapshot())
 
+    @app.get("/fleet")
+    def fleet():
+        # Serve the latest published rows in config order. Omit duplicate raw
+        # details, maintenance state and history from the dashboard poll.
+        fields = (
+            "ts",
+            "collected_at",
+            "age_seconds",
+            "router_label",
+            "router_url",
+            "rps",
+            "registry_scope",
+            "registry_ok",
+            "prom_ok",
+            "summary",
+            "by_model_stats",
+            "worker_rows",
+        )
+        result = []
+        for name, target in targets.items():
+            snapshot = target.store.snapshot()
+            snapshot.setdefault("router_url", target.config.router_url)
+            result.append({
+                "name": name,
+                "interval": target.config.interval,
+                "snapshot": {key: snapshot[key] for key in fields if key in snapshot},
+            })
+        return JSONResponse(result)
+
     @app.get("/settings/keepalive")
     def read_keepalive(request: Request, router: str | None = None):
         _, target = select_target(router)
         snapshot, _ = target.store.observation()
-        settings = target.keepalive.settings()
-        return _keepalive_view(settings, snapshot, supported=_keepalive_supported(target, snapshot), local=_can_edit(request))
+        return _keepalive_view(target, snapshot, supported=_keepalive_supported(target, snapshot), local=_can_edit(request))
 
     @app.put("/settings/keepalive")
     def update_keepalive(request: Request, settings: KeepaliveSettings, router: str | None = None):
@@ -116,11 +148,15 @@ def create_dashboard(
         supported = _keepalive_supported(target, snapshot)
         if not _can_edit(request) or (not supported and settings.mode != "off"):
             raise HTTPException(403, "Keepalive can be edited from a local SGLang dashboard.")
+        # A restart can repoint a Router name before the dashboard's next poll.
+        expected = request.headers.get("X-Router-URL")
+        if expected is not None and unquote(expected) != target.config.router_url:
+            raise HTTPException(409, "Router address changed. Reopen settings.")
         try:
             target.keepalive.update(settings)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-        return _keepalive_view(settings, snapshot, supported=supported, local=True)
+        return _keepalive_view(target, snapshot, supported=supported, local=True)
 
     metrics = metrics_registry({name: target.store for name, target in targets.items()})
 

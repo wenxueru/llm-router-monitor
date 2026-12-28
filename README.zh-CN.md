@@ -57,7 +57,7 @@ rmon http://127.0.0.1:2730 --unregister-unavailable-after 0
 
 ## 多 Router
 
-将以下配置保存为 `routers.local.json`，替换示例中的服务地址。每个键名都会显示在面板右上角的 Router 切换器里。
+将以下配置保存为 `routers.local.json`，替换示例中的服务地址。每个键名对应「Worker 集群」中的一行。可同时展开多个 Router，对比模型和 Worker。
 
 ```json
 {

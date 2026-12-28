@@ -90,6 +90,11 @@ class WorkerHealthTests(unittest.TestCase):
         self.assertFalse(detail["metrics_ok"])
         self.assertEqual(detail["dp_metrics"], [])
 
+    def test_slow_rank_is_not_masked_by_request_warning(self):
+        detail = self.collect('sglang:engine_health_level{tp_rank="0"} 93.6\nsglang:engine_health_level{tp_rank="1"} 2\n')
+        self.assertTrue(detail["slow_compute"])
+        self.assertEqual(detail["health_level"], 93.6)
+
     def test_tp_labelled_health_reports_worst_value_and_lowest_success(self):
         detail = self.collect(
             'sglang:engine_health_level{tp_rank="4",pp_rank="0"} 93.6\n'

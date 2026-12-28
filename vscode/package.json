@@ -1,0 +1,28 @@
+{
+  "name": "llm-router-monitor",
+  "displayName": "LLM Router Monitor",
+  "description": "View a local or forwarded Router Monitor dashboard on the VS Code editor background.",
+  "version": "0.1.2",
+  "publisher": "XueruWen",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wenxueru/llm-router-monitor.git",
+    "directory": "vscode"
+  },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Visualization"],
+  "extensionKind": ["ui"],
+  "main": "./extension.cjs",
+  "files": ["extension.cjs", "README.md", "LICENSE"],
+  "contributes": {
+    "commands": [
+      {
+        "command": "llmRouterMonitor.open",
+        "category": "LLM Router Monitor",
+        "title": "Open Dashboard"
+      }
+    ]
+  }
+}

@@ -191,10 +191,10 @@ function createTrendLayout(chartDefs) {
   function renderTrendLayout() {
     if (!grid.children.length) {
       grid.innerHTML = initialCharts().map(({ id }) => `
-        <section class="panel" data-chart="${id}">
+        <section class="panel" data-chart="${id}" id="trend-${id}">
           <div class="trend-heading">
             <h3><button class="trend-move" type="button" data-action="move" id="title-${id}"></button></h3>
-            <span class="hint" id="note-${id}"></span>
+            <span class="hint"><strong id="latest-${id}"></strong><span id="note-${id}"></span></span>
           </div>
           <div class="plot" id="plot-${id}"></div>
           <button class="trend-resize" type="button" data-action="resize" id="resize-${id}"></button>

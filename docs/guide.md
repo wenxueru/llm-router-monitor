@@ -53,7 +53,7 @@ rmon --router-config routers.local.json --web-port 8899 --history-window 120
 
 - Set an HTTP(S) `endpoint` for each target. Supply Router and worker credentials in `api_key` and `worker_api_key`. Other optional fields include `router_type`, `worker_urls`, `metrics_endpoint`, `admin_url`, and `interval`.
 - Targets share the web port, initial history window, and Prometheus history configuration. Enable the web port for multiple Routers.
-- Each target has its own collection loop. Open `/?router=gateway` to select the second target directly.
+- Each target has its own collection loop. Open `/?router=gateway` to expand the second Router and preselect it in Keepalive settings.
 - Maintenance defaults to off. Configure `keepalive`, `keepalive_unconditional`, `auto_unregister`, or `unregister_unavailable_after` per target. See [SGLang worker maintenance](#sglang-worker-maintenance).
 - Git ignores `routers.local.json`.
 
@@ -99,24 +99,31 @@ rmon http://127.0.0.1:8080 \
 
 ## Reading the dashboard
 
-- Switch Routers in the upper right. For more than three Routers or long names, open the current Router’s menu. Hover over the update time to see the snapshot age.
-- Click a model name to show or hide its workers. Filters narrow the list of workers without changing model totals. Queue time and KV/SWA show the highest observed values. Hover over a dotted underline to see how many workers reported that metric.
+- With multiple Routers, **Worker fleet** starts with a totals row for each Router, including its host and port. Click a name to expand its models and workers. You can keep several Routers open. Click a column heading to sort Router totals and the workers within each model. With one Router, the table starts at the model level.
+- The cards and load balance summarize all Routers with current worker data. The header counts these Routers. Its request rate includes all fresh traffic readings, even from gateways without a worker registry. Expanding rows or filtering workers leaves the totals unchanged.
+- If a Router has one model, expand the Router to see its model name and workers together. For multiple models, expand each model independently. Search by Router, model, or worker. Filters narrow the list of workers without changing Router or model totals. Queue time and KV/SWA show the highest observed values. Hover over a dotted underline to see how many workers reported that metric.
+- For SGLang, **Health** counts workers with healthy ranks and no slow or stalled engine. Hover over a health value or focus it with the keyboard to see rank health and metrics coverage.
 - Drag a chart title to reorder it. Drag the lower-right corner to resize all charts and fit the column count to the available width. Double-click the corner to reset the width. The browser remembers the layout and collapsed models.
-- Charts include models with observations in the selected window, including zeros. Zoom is synchronized across charts. Select a legend entry to toggle a model.
+- **Inference trends** compares all Routers on a shared time axis. Each model has a separate line per Router. Zoom is synchronized across charts. Charts stay in place and show **No data in this time range** when there are no samples. Zero values are plotted normally.
+- When Routers and models map one to one, the legend shows Router names. Hover over a legend name or focus it with the keyboard to highlight the same line in every chart. Hovering also reveals the model name. Select a color swatch to set a model's color in this browser. **Reset colors** restores the defaults for the listed models. The same model keeps its color across Routers. Line patterns repeat after eight Routers, so use the Router names to isolate overlapping lines. Select a name to hide or show that line across all charts.
 - TTFT and ITL charts connect valid observations. Other charts use dashed lines across missing intervals of up to 30 seconds. Lines break during collection outages or model unavailability.
-- Select × to dismiss the current warning. It returns when the warning changes, the condition recurs, or the page reloads.
+- Select × to dismiss the current warning. It returns if the warning changes, the condition recurs, or the page reloads.
 
 ### Metrics and history
 
 - TTFT and ITL means are weighted by the number of new observations between samples.
-- The **Prefix cache** card and model totals weight cache hits by token count over 60 seconds. A worker row with slash-separated hit rates shows batch hit rates by data-parallel rank.
+- The **Prefix cache** card and model totals weight cache hits by token count over 60 seconds. Worker rows use the same rate when available. Hover over the value or expand a worker for batch hit rates by data-parallel rank. A value marked **DP** shows the range of reported batch rates when the weighted rate is missing.
 - If a worker model lookup fails, the dashboard uses the single known model name in its managed Router registrations. For missing or conflicting names, available metrics appear under “Unknown model”.
 - History is stored in memory by default. Configure [Prometheus history](#prometheus-history) to query scraped samples across restarts.
 
+### VS Code
+
+Install the [VS Code extension](../vscode/README.md) locally and run the monitor from the same checkout on the host serving the dashboard. Run **LLM Router Monitor: Open Dashboard** and enter the local port. For Remote SSH, use the port shown in **Forwarded Address**. The Webview follows the editor theme by default. Choose **Light** or **Dark** in **Settings → Display → Color theme** to override it while keeping the panels translucent. Browser tabs and the Webview remember their themes separately.
+
 ### Dashboard settings
 
-- **Display** controls the history window, refresh interval, language, and theme. The history window applies to the current page. The browser saves the other settings.
-- **Keepalive** is editable on a local or port-forwarded dashboard. **Apply** updates the selected Router's running configuration. Monitor loads its startup configuration on restart.
+- **Display** controls the history window, refresh interval, language, and theme. By default the dashboard refreshes at the fastest Router's sampling interval. The history window applies to the current page. The browser saves the other settings.
+- On a local or port-forwarded dashboard, open **Settings → Keepalive** to adjust SGLang keepalive. If you monitor multiple Routers, select one first. **Apply** changes only that Router's running configuration. Restarting Monitor restores the startup settings.
 
 ### Compare two queue spikes
 
@@ -139,6 +146,7 @@ For a named router, use `/data?router=inference` or `/history?n=100&router=infer
 | Endpoint | Response |
 | --- | --- |
 | `/data` | Router metadata, summaries, worker rows, and per-model metrics |
+| `/fleet` | Latest dashboard snapshots for all Routers in configuration order, including names and sampling intervals |
 | `/history?n=100` | Samples with `at` (Unix seconds) and `by_model` |
 | `/metrics` | Timestamped model metrics for all Router targets |
 

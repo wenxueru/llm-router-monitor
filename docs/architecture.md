@@ -40,7 +40,7 @@ flowchart TB
         keepalive -->|publishes scheduling state| store
     end
 
-    browser -->|"GET /, /data, /history"| web
+    browser -->|"GET /, /data, /fleet, /history"| web
     rich -->|displays live metrics| terminal
     collect -->|reads metrics and registrations| router
     collect -->|reads model names and metrics| workers
@@ -65,7 +65,7 @@ flowchart TB
 ## Runtime flows
 
 1. Read Router metrics and registrations concurrently, then fetch worker models and inference metrics. The collector publishes worker details and per-model summaries to the target's `SnapshotStore`.
-2. The browser polls `/data` and `/history` and selects a target with `router=NAME`. Single-target mode also updates the terminal.
+2. The browser polls `/fleet` for all configured Routers. It loads each Router's history from `/history?router=NAME` using its sampling interval, then appends fresh snapshot points and fetches missed samples as needed. Single-target mode uses `/data` for snapshots and also updates the terminal.
 3. Prometheus stores `/metrics` samples with their collection timestamps. Each export includes a collection marker and available metric values, including zeros. `/history` merges Prometheus and recent local samples by timestamp.
 4. Adaptive keepalive polls inference counters independently and preserves its quiet period across settings updates. Model mismatch cleanup uses names reported directly by workers.
 

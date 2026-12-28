@@ -1,15 +1,39 @@
 function createWorkerTable() {
-  const collapseKey = "router-monitor-collapsed:" + routerQuery;
-  const saved = readPreference(collapseKey);
-  const collapsedModels = new Set(Array.isArray(saved) ? saved : []);
-  const expandedWorkers = new Set();
-  let unavailableExpanded = false;
-  let sortKey = "url";
+  let routers = [];
+  const prefill = $("prefill-header");
+  const columnCount = () => prefill.hidden ? 11 : 12;
+  // Multi-Router dashboards keep configuration order until a header is clicked.
+  let sortKey = CONFIG.multiple ? null : "url";
   let ascending = true;
-  let groups = [];
+  const views = new Map();
 
-  function workerValue(row, key) {
+  function routerView(name) {
+    if (!views.has(name)) {
+      const collapseKey = "router-monitor-collapsed:" + routerQuery(name);
+      const saved = readPreference(collapseKey);
+      views.set(name, {
+        key: encodeURIComponent(name),
+        collapseKey,
+        collapsedModels: new Set(Array.isArray(saved) ? saved : []),
+        expandedWorkers: new Set(),
+        open: CONFIG.openSelected && name === CONFIG.router,
+        filterCollapsed: false,
+        unavailableExpanded: $("health").value === "unhealthy",
+      });
+    }
+    return views.get(name);
+  }
+
+  function workerValue(row) {
+    const key = sortKey ?? "url";
     return row[key] ?? row.counter_window?.[key] ?? null;
+  }
+
+  function routerValue({ name, stats }) {
+    if (sortKey === "url") return name;
+    if (sortKey === "status") return stats.workers ? stats.healthy_workers / stats.workers : null;
+    if (sortKey === "gen_tps") return stats.tps;
+    return stats[sortKey];
   }
 
   function rankRow(dp, load) {
@@ -84,40 +108,38 @@ function createWorkerTable() {
     </div>`;
   }
 
-  function compareWorkers(a, b) {
-    const x = workerValue(a, sortKey);
-    const y = workerValue(b, sortKey);
+  function compareValues(x, y) {
     if (x == null) return y == null ? 0 : 1;
     if (y == null) return -1;
     const order = typeof x === "number" ? x - y : String(x).localeCompare(String(y));
     return ascending ? order : -order;
   }
 
-  // Build once per snapshot. Filtering must never change the model totals.
-  function groupWorkers(snapshot) {
-    const result = new Map();
-    for (const row of snapshot?.worker_rows ?? []) {
-      const { model } = row;
-      if (!result.has(model)) {
-        const summary = snapshot.by_model_stats?.[model];
-        const stats = {
-          ...summary,
-          coverage: { ...summary?.coverage, queue_latency_s: 0, retract_delta: 0, hit_pct: 0 },
-          queue_latency_s: null,
-          retract_delta: null,
-        };
-        // Registry-only models can be absent from the inference time series.
-        const countHealth = summary?.healthy_workers == null;
-        if (countHealth) Object.assign(stats, { workers: 0, healthy_workers: 0, unhealthy_workers: 0, unknown_workers: 0 });
-        result.set(model, { rows: [], stats, countHealth });
-      }
-      const { rows, stats, countHealth } = result.get(model);
-      rows.push(row);
+  // History omits queue latency and reports retractions as a rate. Derive
+  // these columns from the full snapshot before applying any filters.
+  function totalStats(summary, rows) {
+    const stats = {
+      ...summary,
+      coverage: { ...summary?.coverage, queue_latency_s: 0, retract_delta: 0, hit_pct: 0 },
+      queue_latency_s: null,
+      retract_delta: null,
+    };
+    // Registry-only models may be absent from the inference time series.
+    const countHealth = stats.healthy_workers == null && rows.length;
+    if (countHealth) Object.assign(stats, {
+      workers: rows.length, healthy_workers: 0, unhealthy_workers: 0, unknown_workers: 0,
+      metrics_workers: 0, ranks: 0, healthy_ranks: 0,
+    });
+    for (const row of rows) {
       if (countHealth) {
-        stats.workers++;
         stats[row.status + "_workers"]++;
+        if (row.metrics_ok) stats.metrics_workers++;
+        if (row.ranks == null) stats.ranks = stats.healthy_ranks = null;
+        else if (stats.ranks != null) {
+          stats.ranks += row.ranks;
+          stats.healthy_ranks += row.healthy_ranks;
+        }
       }
-      // History reports retractions as a rate and omits queue latency.
       if (row.hit_pct != null) stats.coverage.hit_pct++;
       const delta = row.counter_window?.retract_delta;
       if (delta != null) {
@@ -129,80 +151,141 @@ function createWorkerTable() {
         stats.queue_latency_s = Math.max(stats.queue_latency_s ?? 0, row.queue_latency_s);
       }
     }
-    return [...result];
+    return stats;
+  }
+
+  function routerAddress(endpoint) {
+    try {
+      const url = new URL(endpoint);
+      const port = url.port || (url.protocol === "https:" ? "443" : "80");
+      return url.hostname ? url.hostname + ":" + port : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function groupWorkers({ name, snapshot, stale }) {
+    const rows = snapshot.worker_rows ?? [];
+    const models = new Map();
+    for (const row of rows) {
+      if (!models.has(row.model)) models.set(row.model, []);
+      models.get(row.model).push(row);
+    }
+    const groups = [...models]
+      .sort(([a], [b]) => modelName(a).localeCompare(modelName(b)))
+      .map(([model, rows]) => ({
+        model, rows, stats: totalStats(snapshot.by_model_stats?.[model], rows),
+      }));
+    return {
+      name, snapshot, stale, groups, view: routerView(name),
+      singleModel: CONFIG.multiple && groups.length === 1 ? groups[0].model : null,
+      address: routerAddress(snapshot.router_url),
+      stats: CONFIG.multiple ? totalStats(snapshot.summary, rows) : null,
+    };
   }
 
   function renderWorkers() {
-    const focused = document.activeElement;
-    const query = $("search").value.toLowerCase();
+    const focused = document.activeElement?.dataset;
+    const query = $("search").value.trim().toLowerCase();
     const selected = $("model").value;
     const health = $("health").value;
+    const filtering = !!(query || selected || health);
     const visible = [];
-    const unavailable = [];
-    let count = 0;
+    // Use the full fleet so expanding a Router or filtering rows never moves columns.
+    prefill.hidden = sortKey !== "prefill_tokens" && !routers.some(({ groups }) =>
+      groups.some(({ rows }) => rows.some(row => row.prefill_tokens != null)));
 
-    for (const [model, { rows, stats }] of groups) {
-      if (selected && selected !== model) continue;
-      const matches = rows.filter((row) =>
-        (!health || row.status === health) &&
-        (!query || (row.url + " " + model).toLowerCase().includes(query)),
-      );
-      if (!matches.length) continue;
-      const open = !collapsedModels.has(model);
-      visible.push(modelSummaryRow(model, open, stats));
+    const ordered = CONFIG.multiple && sortKey
+      ? [...routers].sort((a, b) => compareValues(routerValue(a), routerValue(b)))
+      : routers;
+    for (const router of ordered) {
+      const { name, snapshot, groups, view } = router;
+      const routerMatch = !query || (CONFIG.multiple &&
+        [name, router.address, snapshot.router_url].join(" ").toLowerCase().includes(query));
+      const open = !CONFIG.multiple || (filtering ? !view.filterCollapsed : view.open);
+      const details = [];
+      const unavailable = [];
+      let matched = false, count = 0;
+
+      for (const { model, rows, stats } of groups) {
+        if (selected && selected !== model) continue;
+        const matches = rows.filter((row) =>
+          (!health || row.status === health) &&
+          (routerMatch || (row.url + " " + model).toLowerCase().includes(query)),
+        );
+        if (!matches.length) continue;
+        matched = true;
+        if (!open) break;
+        if (router.singleModel == null) {
+          const show = !view.collapsedModels.has(model);
+          details.push(summaryRow(router, show, stats, model));
+          if (!show) continue;
+        }
+
+        const offline = [];
+        for (const row of matches.sort((a, b) => compareValues(workerValue(a), workerValue(b)))) {
+          if (isUnavailableWorker(row)) offline.push(row);
+          else details.push(workerRow(row, router));
+        }
+        count += offline.length;
+        if (view.unavailableExpanded && offline.length) {
+          unavailable.push(`<tr class="worker-group"><td colspan="${columnCount()}">${escapeHTML(modelName(model))}</td></tr>`);
+          for (const row of offline) unavailable.push(workerRow(row, router));
+        }
+      }
+      if (!matched && (selected || health || !routerMatch)) continue;
+      if (CONFIG.multiple) visible.push(summaryRow(router, open, router.stats));
       if (!open) continue;
-
-      const offline = [];
-      for (const row of matches.sort(compareWorkers)) {
-        if (isUnavailableWorker(row)) offline.push(row);
-        else visible.push(workerRow(row));
+      if (!groups.length) {
+        const message = !snapshot.ts ? "Connecting" : snapshot.registry_ok === false ? "Registry unavailable" : "No workers";
+        visible.push(emptyRow(message));
       }
-      count += offline.length;
-      if (unavailableExpanded && offline.length) {
-        unavailable.push(`<tr class="worker-group"><td colspan="12">${escapeHTML(modelName(model))}</td></tr>`);
-        for (const row of offline) unavailable.push(workerRow(row));
+      visible.push(...details);
+      if (count) {
+        visible.push(`<tr class="worker-group"><td colspan="${columnCount()}">
+          <button type="button" data-unavailable="${view.key}" aria-expanded="${view.unavailableExpanded}">
+            ${view.unavailableExpanded ? "▾" : "▸"} ${escapeHTML(t("Unavailable workers ({count})", { count: number(count) }))}
+          </button></td></tr>`, ...unavailable);
       }
     }
-    if (!visible.length) {
-      const text = t(groups.length ? "No matches" : "No workers");
-      visible.push(`<tr><td colspan="12" class="empty">${escapeHTML(text)}</td></tr>`);
-    }
-    $("worker-rows").innerHTML = visible.join("");
-    $("unhealthy-group").hidden = !count;
-    $("unhealthy-group").innerHTML = count
-      ? `<tr class="worker-group"><td colspan="12">
-          <button id="unhealthy-toggle" type="button" aria-expanded="${unavailableExpanded}" aria-controls="unhealthy-rows">
-            ${unavailableExpanded ? "▾" : "▸"} ${escapeHTML(t("Unavailable workers ({count})", { count: number(count) }))}
-          </button></td></tr>`
-      : "";
-    $("unhealthy-rows").hidden = !unavailableExpanded;
-    $("unhealthy-rows").innerHTML = unavailable.join("");
-    bindRowControls(focused);
+    $("worker-rows").innerHTML = visible.join("") || emptyRow(routers.length ? "No matches" : "No data");
+    bindRowControls(focused, filtering);
+    bindHealthTips(focused);
   }
 
-  function bindRowControls(focused) {
-    const toggle = $("unhealthy-toggle");
-    if (toggle) {
-      if (focused?.id === toggle.id) toggle.focus({ preventScroll: true });
-      toggle.onclick = () => {
-        unavailableExpanded = !unavailableExpanded;
-        renderWorkers();
-      };
+  function emptyRow(message) {
+    return `<tr><td colspan="${columnCount()}" class="empty">${escapeHTML(t(message))}</td></tr>`;
+  }
+
+  function bindRowControls(focused, filtering) {
+    function bind(attribute, field, handle) {
+      document.querySelectorAll(`[data-${attribute}]`).forEach((button) => {
+        const key = button.dataset[field];
+        const scope = button.dataset.scope;
+        if (focused && key === focused[field] && scope === focused.scope) button.focus({ preventScroll: true });
+        button.onclick = () => {
+          const name = decodeURIComponent(scope ?? key);
+          handle(routerView(name), decodeURIComponent(key));
+        };
+      });
     }
-    document.querySelectorAll("[data-model-toggle]").forEach((button) => {
-      if (button.dataset.modelToggle === focused?.dataset.modelToggle) button.focus({ preventScroll: true });
-      button.onclick = () => {
-        toggleItem(collapsedModels, decodeURIComponent(button.dataset.modelToggle));
-        savePreference(collapseKey, JSON.stringify([...collapsedModels]));
-        renderWorkers();
-      };
+    bind("router-toggle", "routerToggle", (view) => {
+      if (filtering) view.filterCollapsed = !view.filterCollapsed;
+      else view.open = !view.open;
+      renderWorkers();
     });
-    document.querySelectorAll("[data-worker]").forEach((button) => {
-      if (button.dataset.worker === focused?.dataset.worker) button.focus({ preventScroll: true });
-      button.onclick = () => {
-        toggleItem(expandedWorkers, decodeURIComponent(button.dataset.worker));
-        renderWorkers();
-      };
+    bind("unavailable", "unavailable", (view) => {
+      view.unavailableExpanded = !view.unavailableExpanded;
+      renderWorkers();
+    });
+    bind("model-toggle", "modelToggle", (view, model) => {
+      toggleItem(view.collapsedModels, model);
+      savePreference(view.collapseKey, JSON.stringify([...view.collapsedModels]));
+      renderWorkers();
+    });
+    bind("worker", "worker", (view, url) => {
+      toggleItem(view.expandedWorkers, url);
+      renderWorkers();
     });
   }
 
@@ -210,28 +293,109 @@ function createWorkerTable() {
     if (!items.delete(key)) items.add(key);
   }
 
-  function modelSummaryRow(model, open, stats) {
-    const kind = stats.unhealthy_workers ? "bad" : stats.unknown_workers ? "warn" : "good";
-    const health = `${number(stats.healthy_workers)}/${number(stats.workers)}`;
-    const unit = state.snapshot.registry_scope === "deployments" ? "Deployments" : "Workers";
+  function healthCell(key, content, lines) {
+    const id = "health-" + encodeURIComponent(JSON.stringify(key));
+    const details = lines.map(([label, value]) =>
+      `<span>${escapeHTML(label)}</span><b>${escapeHTML(value)}</b>`).join("");
+    return `<td tabindex="0" data-health-key="${id}" aria-describedby="${id}">
+      <span class="worker-health">${content}</span>
+      <span class="health-tip" id="${id}" role="tooltip" hidden>${details}</span>
+    </td>`;
+  }
+
+  // Keep the tooltip inside the webview, outside the table's scroll clipping.
+  let activeCell, dismissedKey;
+  function showHealthTip(cell) {
+    if (activeCell) activeCell.lastElementChild.hidden = true;
+    activeCell = null;
+    if (!cell || dismissedKey === cell.dataset.healthKey) return;
+    const tip = cell.lastElementChild;
+    const box = cell.firstElementChild.getBoundingClientRect();
+    if (box.bottom <= 0 || box.top >= innerHeight || box.right <= 0 || box.left >= innerWidth) return;
+    activeCell = cell;
+    tip.hidden = false;
+    const gap = 8, width = tip.offsetWidth, height = tip.offsetHeight;
+    const left = box.left + (box.width - width) / 2;
+    const top = box.bottom + gap + height <= innerHeight - gap ? box.bottom + gap : box.top - gap - height;
+    tip.style.left = Math.max(gap, Math.min(left, innerWidth - width - gap)) + "px";
+    tip.style.top = Math.max(gap, top) + "px";
+  }
+
+  function bindHealthTips(focused) {
+    const openKey = activeCell?.dataset.healthKey;
+    let restore;
+    for (const cell of document.querySelectorAll("[data-health-key]")) {
+      const key = cell.dataset.healthKey;
+      if (key === focused?.healthKey) {
+        cell.focus({ preventScroll: true });
+        if (openKey === key) restore = cell;
+      }
+      cell.onmouseenter = cell.onfocus = () => showHealthTip(cell);
+      cell.onmouseleave = cell.onblur = () => {
+        if (dismissedKey === key) dismissedKey = undefined;
+        if (activeCell === cell) showHealthTip(null);
+      };
+    }
+    // Polling replaces the rows even when the pointer hasn't moved.
+    showHealthTip(document.querySelectorAll("[data-health-key]:hover")[0] ?? restore);
+  }
+
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && activeCell) {
+      dismissedKey = activeCell.dataset.healthKey;
+      showHealthTip(null);
+    }
+  });
+  // Keyboard focus can scroll the table after the focus event fires.
+  document.addEventListener("scroll", () => {
+    if (activeCell) showHealthTip(activeCell === document.activeElement ? activeCell : null);
+  }, true);
+
+  function summaryRow(router, open, stats, model) {
+    const { name, snapshot, view } = router;
+    const isRouter = model === undefined;
+    const label = isRouter ? name : modelName(model);
+    const kind = stats.unhealthy_workers ? "bad" : stats.unknown_workers || !stats.workers ? "warn" : "good";
+    const unit = snapshot.registry_scope === "deployments" ? "Healthy deployments" : "Healthy workers";
     const title = [
-      modelName(model),
-      t("Model totals · filters apply to details only"),
+      label,
+      ...(isRouter && router.singleModel != null ? [modelName(router.singleModel)] : []),
+      ...(isRouter && snapshot.router_url ? [snapshot.router_url] : []),
+      t(isRouter ? "Router totals · filters apply to details only" : "Model totals · filters apply to details only"),
       t("Metrics {count}/{total}", {
         count: number(stats.metrics_workers ?? 0), total: number(stats.workers),
       }),
       t("Queue time and KV / SWA show maxima. Cache hit is token-weighted. TTFT and ITL are count-weighted."),
     ].join("\n");
-    const status = t("{unhealthy} unhealthy · {unknown} unobserved", {
-      unhealthy: number(stats.unhealthy_workers),
-      unknown: number(stats.unknown_workers),
-    });
-    return `<tr class="worker-model">
-      <th scope="row"><button class="model-toggle" type="button" data-model-toggle="${encodeURIComponent(model)}" aria-expanded="${open}" title="${escapeHTML(title)}">
-        <span class="model-name">${escapeHTML(modelName(model))}</span>
-        <span class="muted">${escapeHTML(t("Total"))}</span>
-      </button></th>
-      <td title="${escapeHTML(status)}"><span class="worker-health">${badge(health, kind)}<span class="muted">${escapeHTML(t(unit))}</span></span></td>
+    const count = `${number(stats.healthy_workers)}/${number(stats.workers)}`;
+    const lines = [[t(unit), count]];
+    if (stats.unhealthy_workers) lines.push([t("Unhealthy"), number(stats.unhealthy_workers)]);
+    if (stats.unknown_workers) lines.push([t("Unobserved"), number(stats.unknown_workers)]);
+    if (stats.ranks != null) lines.push([t("Healthy ranks"), `${number(stats.healthy_ranks)}/${number(stats.ranks)}`]);
+    if (stats.metrics_workers != null) lines.push([t("Reporting metrics"), `${number(stats.metrics_workers)}/${number(stats.workers)}`]);
+    let health = badge(count, kind);
+    let heading;
+    if (isRouter) {
+      const warning = !snapshot.ts ? "Connecting"
+        : router.stale ? "Stale snapshot"
+        : !snapshot.registry_ok ? "Registry unavailable"
+        : !snapshot.prom_ok ? "Metrics unavailable" : "";
+      if (warning) health = badge(t(warning), "warn") + (stats.workers != null ? health : "");
+      const subtitle = open && router.singleModel != null ? modelName(router.singleModel) : "";
+      heading = `<div class="router-heading">
+        <button class="model-toggle" type="button" data-router-toggle="${view.key}" aria-expanded="${open}" title="${escapeHTML(title)}">
+          <span class="model-name">${escapeHTML(label)}${subtitle ? `<small>${escapeHTML(subtitle)}</small>` : ""}</span>
+        </button>
+        ${router.address ? `<code class="router-address">${escapeHTML(router.address)}</code>` : ""}
+      </div>`;
+    } else {
+      heading = `<button class="model-toggle" type="button" data-scope="${view.key}" data-model-toggle="${encodeURIComponent(model)}" aria-expanded="${open}" title="${escapeHTML(title)}">
+        <span class="model-name">${escapeHTML(label)}</span>
+      </button>`;
+    }
+    return `<tr class="${isRouter ? "worker-router" : "worker-model"}">
+      <th scope="row">${heading}</th>
+      ${healthCell([name, model], health, lines)}
       ${metricCells(stats)}
     </tr>`;
   }
@@ -251,30 +415,28 @@ function createWorkerTable() {
       reasons.push(t("Rank unhealthy"));
     else if (row.registry_failed) reasons.push(t("Upstream unhealthy"));
     if (row.health_level >= 100) reasons.push(t("Suspected stall"));
-    else if (
-      row.health_level >= 90 ||
-      (row.health_level == null &&
-        row.success_pct != null &&
-        row.success_pct < 90)
-    )
+    else if (row.slow_compute) reasons.push(t("Slow compute"));
+    else if (row.counter_window?.success_pct < 90)
       reasons.push(t("High request error rate"));
-    else if (row.health_level > 0) reasons.push(t("Slow compute"));
     return reasons.length ? reasons.join(" · ") : t(row.status);
   }
 
-  function workerRow(row) {
+  function workerRow(row, { view, singleModel }) {
     const key = encodeURIComponent(row.url),
-      open = expandedWorkers.has(row.url),
+      open = view.expandedWorkers.has(row.url),
       kind = { healthy: "good", unhealthy: "bad" }[row.status] || "warn";
-    const ranks = row.ranks == null ? "—" : `${number(row.healthy_ranks)}/${number(row.ranks)}`;
+    const partial = row.ranks != null && row.healthy_ranks < row.ranks;
+    const label = workerHealthLabel(row);
+    const lines = [[t("Health"), label]];
+    if (row.ranks != null) lines.push([t("Healthy ranks"), `${number(row.healthy_ranks)}/${number(row.ranks)}`]);
+    lines.push([t("Metrics"), t(row.metrics_ok ? "Reporting" : "Unavailable")]);
+    let health = badge(label, kind);
+    if (partial) health += `<span class="muted">${number(row.healthy_ranks)}/${number(row.ranks)}</span>`;
     return `<tr class="worker-row">
-      <td><button type="button" class="worker-toggle" title="${escapeHTML(t(open ? "Hide DP ranks" : "Inspect DP ranks"))}" data-worker="${key}" aria-expanded="${open}">${escapeHTML(row.url.replace(/^https?:\/\//, ""))}</button></td>
-      <td><span class="worker-health">
-        ${badge(workerHealthLabel(row), kind)}
-        <span class="muted" title="${escapeHTML(rankHealth(row))}">${ranks}</span>
-      </span></td>
+      <td><button type="button" class="worker-toggle${CONFIG.multiple && singleModel == null ? " nested" : ""}" title="${escapeHTML(t(open ? "Hide DP ranks" : "Inspect DP ranks"))}" data-scope="${view.key}" data-worker="${key}" aria-expanded="${open}">${escapeHTML(row.url.replace(/^https?:\/\//, ""))}</button></td>
+      ${healthCell([view.key, row.model, row.url], health, lines)}
       ${metricCells(row)}
-    </tr>${open ? `<tr class="detail-row"><td colspan="12">${rankDetail(row)}</td></tr>` : ""}`;
+    </tr>${open ? `<tr class="detail-row"><td colspan="${columnCount()}">${rankDetail(row)}</td></tr>` : ""}`;
   }
 
   function metricCells(row) {
@@ -285,17 +447,27 @@ function createWorkerTable() {
         return `<span class="partial-metric" title="${escapeHTML(coverage(key, row))}">${text}</span>`;
       return text;
     };
-    const hit = Array.isArray(row.hit_ranks)
-      ? row.hit_ranks.map((x) => number(x)).join(" / ")
-      : number(row.hit_pct, 1);
+    let hit = number(row.hit_pct, 1);
+    const hitRanks = row.hit_ranks ?? row.dp_metrics?.map(rank => rank.batch_hit_pct);
+    if (hitRanks?.some(Number.isFinite)) {
+      const rates = hitRanks.filter(Number.isFinite);
+      if (row.hit_pct == null) {
+        const low = number(Math.min(...rates)), high = number(Math.max(...rates));
+        hit = "DP " + (low === high ? low : low + "–" + high);
+      }
+      const detail = hitRanks.map(rate => number(rate, 1)).join(" / ");
+      hit = `<span title="DP · ${detail}%">${hit}</span>`;
+    }
     const kv = value("kv_pct", number(row.kv_pct, 1));
     const swa = value("swa_pct", number(row.swa_pct, 1));
     const used = Math.min(100, Math.max(0, row.kv_pct || 0));
+    const memory = row.kv_pct == null && row.swa_pct == null ? "—" :
+      `${kv} / ${swa}<span class="meter"><i style="width:${used}%"></i></span>`;
     return `<td>${value("running", number(row.running, 1))}</td>
       <td class="${row.waiting > 0 ? "warning" : "muted"}">${value("waiting", number(row.waiting))}</td>
-      <td class="${row.prefill_tokens ? "" : "muted"}">${value("prefill_tokens", compact(row.prefill_tokens))}</td>
+      ${prefill.hidden ? "" : `<td class="${row.prefill_tokens ? "" : "muted"}">${value("prefill_tokens", compact(row.prefill_tokens))}</td>`}
       <td class="${row.queue_latency_s == null ? "muted" : ""}">${value("queue_latency_s", number(row.queue_latency_s, 2))}</td>
-      <td class="${used >= 90 ? "warning" : ""}">${kv} / ${swa}<span class="meter"><i style="width:${used}%"></i></span></td>
+      <td class="${used >= 90 ? "warning" : ""}">${memory}</td>
       <td>${value("hit_pct", hit)}</td>
       <td>${value("gen_tps", number(row.gen_tps ?? row.tps))}</td>
       <td>${value("ttft_mean_ms", number(counters.ttft_mean_ms))}</td>
@@ -305,8 +477,7 @@ function createWorkerTable() {
 
   function updateModels() {
     const selected = $("model").value;
-    groups.sort(([a], [b]) => modelName(a).localeCompare(modelName(b)));
-    const names = groups.map(([name]) => name).sort();
+    const names = [...new Set(routers.flatMap(({groups}) => groups.map(({model}) => model)))].sort();
     $("model").replaceChildren(
       new Option(t("All models"), ""),
       ...names.map((m) => new Option(modelName(m), m)),
@@ -315,8 +486,10 @@ function createWorkerTable() {
   }
   for (const id of ["search", "model", "health"])
     $(id).addEventListener(id === "search" ? "input" : "change", () => {
-      if (id === "health" && $("health").value === "unhealthy")
-        unavailableExpanded = true;
+      for (const view of views.values()) {
+        view.filterCollapsed = false;
+        if (id === "health" && $("health").value === "unhealthy") view.unavailableExpanded = true;
+      }
       renderWorkers();
     });
   document.querySelectorAll("[data-key]").forEach((th) => {
@@ -341,8 +514,8 @@ function createWorkerTable() {
       }
     };
   });
-  return function renderTable(snapshot) {
-    groups = groupWorkers(snapshot);
+  return function renderTable(fleet) {
+    routers = fleet.map(groupWorkers);
     updateModels();
     renderWorkers();
   };

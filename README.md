@@ -57,7 +57,7 @@ If the router exposes metrics on a separate port, pass the full URL with `--metr
 
 ## Multiple routers
 
-Save this as `routers.local.json`, replacing the example endpoints. Each key becomes a name in the dashboard switcher.
+Save this as `routers.local.json`, replacing the example endpoints. Each key names a row in **Worker fleet**. Expand several Routers to compare their models and workers.
 
 ```json
 {

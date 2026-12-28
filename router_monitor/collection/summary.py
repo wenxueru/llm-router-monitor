@@ -16,12 +16,15 @@ def _worker_row(url: str, workers: list[dict], model: str | None, detail: dict) 
     prefill = detail.get("prefill_tokens") if complete_loads else None
     covered = bool(detail.get("metrics_ok"))
     health = detail.get("health_level")
-    success = detail.get("success_pct")
-    engine_unhealthy = health is not None and health > 0
-    requests_unhealthy = health is None and success is not None and success < 90
-    if registry_failed or engine_unhealthy or requests_unhealthy:
+    window = detail.get("counter_window", {})
+    # SGLang levels [90, 100) can persist on an idle rank after a request burst.
+    slow = detail.get("slow_compute", health is not None and 0 < health < 90)
+    stalled = health is not None and health >= 100
+    # Only use measured window failures for gateways without rank health.
+    low_success = not rank_health_known and health is None and window.get("success_pct", 100) < 90
+    if registry_failed or slow or stalled or low_success:
         status = "unhealthy"
-    elif not covered or registry_unknown and health is None:
+    elif not covered or (registry_unknown and (rank_health_known or health is None)):
         status = "unknown"
     else:
         status = "healthy"
@@ -32,11 +35,12 @@ def _worker_row(url: str, workers: list[dict], model: str | None, detail: dict) 
         "ranks": expected if rank_health_known else None,
         "registry_failed": registry_failed,
         "status": status,
+        "slow_compute": slow,
         "metrics_ok": covered,
         "prefill_tokens": prefill,
         "dp_metrics": detail.get("dp_metrics", []),
         "dp_loads": loads,
-        "counter_window": detail.get("counter_window", {}),
+        "counter_window": window,
         "endpoint_errors": detail.get("endpoint_errors", {}),
     }
     for key in (

@@ -320,7 +320,16 @@ class DashboardTests(unittest.TestCase):
                 "keepalive_concurrency": 96,
                 "keepalive_models": ["model-a", "model-c"],
             }
-            response = client.put(path, params=scope, json={**settings, "keepalive_total_concurrency": 1})
+            self.assertEqual(initial["router_url"], target.config.router_url)
+            stale = client.put(path, params=scope, json=settings, headers={"X-Router-URL": other.config.router_url})
+            self.assertEqual(stale.status_code, 409)
+            self.assertEqual(target.keepalive.settings().mode, "off")
+            response = client.put(
+                path,
+                params=scope,
+                json={**settings, "keepalive_total_concurrency": 1},
+                headers={"X-Router-URL": initial["router_url"]},
+            )
             self.assertEqual(response.json()["settings"], settings)
             stop = assert_started("unconditional", 96, {"model-a", "model-c"})
             self.assertEqual(client.get(path).json()["settings"]["mode"], "off")
@@ -387,8 +396,17 @@ class DashboardTests(unittest.TestCase):
             html = client.get("/", params={"router": name}).text
             self.assertIn("collectionSeconds: 7", html)
             self.assertIn("historyWindowMinutes: 120", html)
-            self.assertIn('href="?router=second%20%26%20%22quoted%22"', html)
-            self.assertIn('aria-current="page">second &amp; &#34;quoted&#34;</a>', html)
+            self.assertIn("multiple: true", html)
+            self.assertIn("openSelected: true", html)
+            self.assertNotIn('id="router-target"', html)
+            self.assertNotIn('id="router-menu"', html)
+            fleet = client.get("/fleet").json()
+            self.assertEqual([(entry["name"], entry["interval"]) for entry in fleet], [("first", 2), (name, 7)])
+            self.assertEqual(fleet[0]["snapshot"]["collected_at"], 2)
+            self.assertEqual(fleet[1]["snapshot"]["by_model_stats"], {"second-model": {"running": 3}})
+            self.assertNotIn("by_model", fleet[1]["snapshot"])
+            self.assertIn("age_seconds", fleet[1]["snapshot"])
+            self.assertEqual(fleet[1]["snapshot"]["router_url"], second.router_url)
             for route in ("/", "/data", "/history"):
                 self.assertEqual(client.get(route, params={"router": "missing"}).status_code, 404)
 
