@@ -100,7 +100,9 @@ rmon http://127.0.0.1:8080 \
 ## Reading the dashboard
 
 - With multiple Routers, **Worker fleet** starts with a totals row for each Router, including its host and port. Click a name to expand its models and workers. You can keep several Routers open. Click a column heading to sort Router totals and the workers within each model. With one Router, the table starts at the model level.
-- The cards and load balance summarize all Routers with current worker data. The header counts these Routers. Its request rate includes all fresh traffic readings, even from gateways without a worker registry. Expanding rows or filtering workers leaves the totals unchanged.
+- The header counts Routers with a current worker registry. The request rate uses fresh traffic readings, including those from gateways without a registry. Expanding or filtering rows leaves the totals unchanged.
+- When a registry read fails, the multi-Router dashboard marks the row with **Previous sample** and its time. Worker totals include the last sample until its age exceeds 30 seconds or three collection intervals, whichever is longer. The row then shows a stale warning and the old values drop out of the totals. History, Prometheus exports and keepalive use actual observations only.
+- A yellow rank count flags partial health. If the Router still reports rank health and load during a gap in worker metrics, the row shows those readings even after the worker sample expires.
 - If a Router has one model, expand the Router to see its model name and workers together. For multiple models, expand each model independently. Search by Router, model, or worker. Filters narrow the list of workers without changing Router or model totals. Queue time and KV/SWA show the highest observed values. Hover over a dotted underline to see how many workers reported that metric.
 - For SGLang, **Health** counts workers with healthy ranks and no slow or stalled engine. Hover over a health value or focus it with the keyboard to see rank health and metrics coverage.
 - Drag a chart title to reorder it. Drag the lower-right corner to resize all charts and fit the column count to the available width. Double-click the corner to reset the width. The browser remembers the layout and collapsed models.
@@ -146,7 +148,7 @@ For a named router, use `/data?router=inference` or `/history?n=100&router=infer
 | Endpoint | Response |
 | --- | --- |
 | `/data` | Router metadata, summaries, worker rows, and per-model metrics |
-| `/fleet` | Latest dashboard snapshots for all Routers in configuration order, including names and sampling intervals |
+| `/fleet` | Router names, sampling intervals and current `snapshot` in configuration order. An optional `previous` observation is for display only. Once stale, it contains only the original timestamp and age. |
 | `/history?n=100` | Samples with `at` (Unix seconds) and `by_model` |
 | `/metrics` | Timestamped model metrics for all Router targets |
 

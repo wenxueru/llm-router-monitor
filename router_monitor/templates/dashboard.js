@@ -106,7 +106,7 @@ function snapshotAge(snapshot) {
 
 function status() {
   const age = snapshotAge(state.snapshot);
-  const stale = CONFIG.multiple ? state.snapshot.stale : isStale(age, CONFIG.collectionSeconds);
+  const stale = CONFIG.multiple ? state.snapshot?.stale : isStale(age, CONFIG.collectionSeconds);
   let label = "Live",
     kind = "",
     note = "";
@@ -123,10 +123,15 @@ function status() {
     kind = "wait";
     note = "Data stale · {seconds} s";
     noteValues = { seconds: number(age) };
-  } else if (CONFIG.multiple && state.snapshot.reporting < state.fleet.length) {
+  } else if (CONFIG.multiple && (state.snapshot.usingPrevious || state.snapshot.reporting < state.fleet.length)) {
     label = "Partial connection";
     kind = "wait";
-    note = "Some Routers are missing or stale. Totals only include current observations.";
+    if (state.snapshot.usingPrevious)
+      note = state.snapshot.hasStale
+        ? "Totals include previous samples and exclude stale Routers."
+        : "Totals include previous samples.";
+    else if (state.snapshot.hasStale)
+      note = "Stale Routers are excluded from totals.";
   } else if (!state.snapshot.prom_ok || state.snapshot.registry_ok === false) {
     label = "Partial connection";
     kind = "wait";
@@ -232,13 +237,8 @@ function rankHealth(row) {
       });
 }
 
-function staleRouter({ snapshot, interval }) {
-  return isStale(snapshotAge(snapshot), interval);
-}
-
 function renderOverview() {
-  const fleet = state.fleet;
-  for (const target of fleet) target.stale = staleRouter(target);
+  const fleet = CONFIG.multiple ? state.fleet.map(routerViewData) : state.fleet;
   const snapshot = CONFIG.multiple ? fleetSnapshot(fleet) : fleet[0]?.snapshot;
   state.snapshot = snapshot;
   const intervals = [...new Set(fleet.map(target => target.interval))].sort((a, b) => a - b);
@@ -456,7 +456,7 @@ function bindControls() {
 function initialize() {
   bindControls();
   setInterval(() => {
-    if (CONFIG.multiple && state.fleet.some(target => target.stale !== staleRouter(target))) renderOverview();
+    if (CONFIG.multiple && Date.now() > state.snapshot?.expiresAt) renderOverview();
     status();
   }, 1000);
   applyTheme(false);

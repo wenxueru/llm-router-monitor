@@ -164,7 +164,7 @@ function createWorkerTable() {
     }
   }
 
-  function groupWorkers({ name, snapshot, stale }) {
+  function groupWorkers({ name, snapshot, stale, usingPrevious }) {
     const rows = snapshot.worker_rows ?? [];
     const models = new Map();
     for (const row of rows) {
@@ -177,7 +177,7 @@ function createWorkerTable() {
         model, rows, stats: totalStats(snapshot.by_model_stats?.[model], rows),
       }));
     return {
-      name, snapshot, stale, groups, view: routerView(name),
+      name, snapshot, stale, usingPrevious, groups, view: routerView(name),
       singleModel: CONFIG.multiple && groups.length === 1 ? groups[0].model : null,
       address: routerAddress(snapshot.router_url),
       stats: CONFIG.multiple ? totalStats(snapshot.summary, rows) : null,
@@ -238,7 +238,7 @@ function createWorkerTable() {
       if (!open) continue;
       if (!groups.length) {
         const message = !snapshot.ts ? "Connecting" : snapshot.registry_ok === false ? "Registry unavailable" : "No workers";
-        visible.push(emptyRow(message));
+        visible.push(emptyRow(snapshot.summary?.deployment_state === "degraded" ? "Worker metrics unavailable" : message));
       }
       visible.push(...details);
       if (count) {
@@ -367,20 +367,37 @@ function createWorkerTable() {
       }),
       t("Queue time and KV / SWA show maxima. Cache hit is token-weighted. TTFT and ITL are count-weighted."),
     ].join("\n");
+    const degraded = stats.deployment_state === "degraded";
     const count = `${number(stats.healthy_workers)}/${number(stats.workers)}`;
-    const lines = [[t(unit), count]];
-    if (stats.unhealthy_workers) lines.push([t("Unhealthy"), number(stats.unhealthy_workers)]);
-    if (stats.unknown_workers) lines.push([t("Unobserved"), number(stats.unknown_workers)]);
+    const lines = [];
+    let health = "";
+    if (stats.workers != null && !degraded) {
+      health = badge(count, kind);
+      lines.push([t(unit), count]);
+      if (stats.unhealthy_workers) lines.push([t("Unhealthy"), number(stats.unhealthy_workers)]);
+      if (stats.unknown_workers) lines.push([t("Unobserved"), number(stats.unknown_workers)]);
+    }
     if (stats.ranks != null) lines.push([t("Healthy ranks"), `${number(stats.healthy_ranks)}/${number(stats.ranks)}`]);
     if (stats.metrics_workers != null) lines.push([t("Reporting metrics"), `${number(stats.metrics_workers)}/${number(stats.workers)}`]);
-    let health = badge(count, kind);
     let heading;
     if (isRouter) {
       const warning = !snapshot.ts ? "Connecting"
         : router.stale ? "Stale snapshot"
         : !snapshot.registry_ok ? "Registry unavailable"
         : !snapshot.prom_ok ? "Metrics unavailable" : "";
-      if (warning) health = badge(t(warning), "warn") + (stats.workers != null ? health : "");
+      const diagnostics = [];
+      if (stats.healthy_ranks != null && (stats.healthy_ranks < stats.ranks || degraded))
+        diagnostics.push(t("{healthy}/{total} ranks", {
+          healthy: number(stats.healthy_ranks), total: number(stats.ranks),
+        }));
+      if (stats.router_load != null)
+        diagnostics.push(t("Router load {load}", { load: number(stats.router_load) }));
+      if (diagnostics.length) health += badge(diagnostics.join(" · "), "warn");
+      if (router.usingPrevious)
+        health = badge(t("Previous sample {time}", { time: snapshot.ts.slice(11) }), "warn") + health;
+      else if (warning && (router.stale || !degraded))
+        health = badge(t(warning), "warn") + health;
+      if (!lines.length) lines.push([t("Health"), t(warning)]);
       const subtitle = open && router.singleModel != null ? modelName(router.singleModel) : "";
       heading = `<div class="router-heading">
         <button class="model-toggle" type="button" data-router-toggle="${view.key}" aria-expanded="${open}" title="${escapeHTML(title)}">

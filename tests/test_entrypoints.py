@@ -366,6 +366,54 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(remote.put(path, params=scope, json=settings).status_code, 403)
             self.assertEqual(remote.get(path, params=scope).json()["settings"], initial["settings"])
 
+    def test_fleet_keeps_previous_observation_separate_from_live_data(self):
+        target = RouterTarget(MonitorConfig(host="first", interval=15))
+        store = target.store
+        good = {
+            "router_url": target.config.router_url,
+            "registry_ok": True,
+            "ts": "2026-12-29 20:50:17",
+            "collected_at": 1,
+            "by_model_stats": {"model": {"running": 5}},
+            "summary": {"running": 5},
+            "details": {"internal": "not for fleet"},
+        }
+        missing = {
+            "router_url": target.config.router_url,
+            "registry_ok": False,
+            "ts": "2026-12-29 20:50:32",
+            "collected_at": 2,
+            "by_model_stats": {},
+        }
+        with TestClient(create_dashboard({"first": target})) as client, patch("router_monitor.state.time") as clock:
+            clock.monotonic.return_value = 100
+            store.publish(good, source_id="deployment")
+            self.assertNotIn("previous", client.get("/fleet").json()[0])
+            for elapsed in (15, 30, 45, 45.1):
+                clock.monotonic.return_value = 100 + elapsed
+                store.publish(missing, source_id="deployment")
+                entry = client.get("/fleet").json()[0]
+                self.assertFalse(entry["snapshot"]["registry_ok"])
+                previous = entry["previous"]
+                self.assertEqual(previous["ts"], good["ts"])
+                self.assertAlmostEqual(previous["age_seconds"], elapsed)
+                self.assertNotIn("details", previous)
+                if elapsed <= 45:
+                    self.assertEqual(previous["summary"], good["summary"])
+                else:
+                    self.assertEqual(set(previous), {"ts", "age_seconds"})
+            self.assertFalse(client.get("/data").json()["registry_ok"])
+            self.assertIs(store.observation()[0], missing)
+            self.assertEqual([p["by_model"] for p in store.history()][1:], [{}] * 4)
+            store.publish(good, source_id="deployment")
+            self.assertNotIn("previous", client.get("/fleet").json()[0])
+            store.publish(missing, source_id="replacement")
+            self.assertNotIn("previous", client.get("/fleet").json()[0])
+            for change in ({"router_url": "http://replacement"}, {"router_type": "envoy"}):
+                store.publish(good)
+                store.publish({**missing, **change})
+                self.assertNotIn("previous", client.get("/fleet").json()[0])
+
     def test_named_router_dashboard_isolates_data_history_and_settings(self):
         first = MonitorConfig(host="first", interval=2, history_window=60)
         second = MonitorConfig(host="second", interval=7, history_window=120)

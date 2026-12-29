@@ -136,6 +136,7 @@ fixture.history = [0, 2].map(offset => ({at: 1792900800 + offset,
 let now = fixture.history.at(-1).at * 1000;
 let nextTimer = 0;
 const timers = new Map();
+const intervals = [];
 fixture.fleet = [
   {name: 'first', interval: 2, snapshot: fixture.snapshot},
   {name: 'second & "quoted"', interval: 5, snapshot: structuredClone(fixture.snapshot)},
@@ -160,7 +161,7 @@ const context = {
   },
   Option: function(text, value) {return Object.assign(new Element(), {text, value});},
   setTimeout: (callback, delay) => {timers.set(++nextTimer, {callback, delay}); return nextTimer;},
-  clearTimeout: id => timers.delete(id), setInterval() {}, AbortController,
+  clearTimeout: id => timers.delete(id), setInterval(callback, delay) { intervals.push({callback, delay}); }, AbortController,
   fetch: async (path, options) => {
     fixture.requests.push(path);
     if (path === '/fleet') return {ok: true, json: async () => structuredClone(fixture.fleet)};
@@ -961,7 +962,7 @@ $('keepalive-router').value = 'first';
 await $('keepalive-router').trigger('change');
 assert.equal(fixture.requests.at(-1), '/settings/keepalive?router=first');
 assert.equal($('cards').innerHTML, before);
-second.age_seconds = 30;
+second.age_seconds = 31;
 await tick();
 assert.deepEqual(cards(), ['1.5K', '3 / 0', '1 / 3', '10', '10', '25']);
 fixture.snapshot.registry_ok = false;
@@ -974,6 +975,123 @@ assert.doesNotMatch($('worker-rows').innerHTML, />\s*(当前|概览)\s*</);
 """,
             multiple=True,
             selected='second & "quoted"',
+        )
+
+    def test_fleet_keeps_previous_metrics_out_of_history_and_expires_between_polls(self):
+        self.evaluate(
+            r"""
+const [first] = fixture.fleet;
+const html = () => $('worker-rows').innerHTML;
+const ageOneSecond = () => {
+  now += 1000;
+  intervals.find(timer => timer.delay === 1000).callback();
+};
+const at = fixture.history.at(-1).at;
+assert.equal($('notice').hidden, true); // The third Router is still connecting.
+first.previous = {...first.snapshot, age_seconds: 28, collected_at: at};
+delete first.previous.router_url;
+first.snapshot = {ts: '2026-10-25 12:00:28', age_seconds: 0, collected_at: at + 2,
+  router_url: fixture.snapshot.router_url, registry_ok: false, by_model_stats: {}};
+await tick();
+assert.match(html(), /class="pill warn">Previous sample 12:00:00/);
+assert.match(html(), /class="router-address">router:2730/);
+assert.match($('endpoint').textContent, /1\/3 routers reporting/);
+assert.match(html(), /healthy:4563/);
+assert.match($('cards').innerHTML, />3K /);
+assert.equal($('notice-text').textContent, 'Totals include previous samples.');
+const chart = renderedCharts.get('plot-running');
+const series = chart.getOption().series.find(s => s?.id === JSON.stringify(['first', 'a']));
+assert.equal(series.data.at(-1)[0], (at + 2) * 1000);
+assert.equal(series.data.at(-1)[1], null);
+first.previous.age_seconds = 29;
+await tick();
+ageOneSecond();
+assert.match(html(), /Previous sample 12:00:00/);
+ageOneSecond();
+assert.doesNotMatch(html(), /Previous sample|healthy:4563/);
+assert.match(html(), /Stale snapshot/);
+assert.match($('cards').innerHTML, />1.5K /);
+assert.match($('notice-text').textContent, /Stale Routers/);
+first.snapshot = fixture.snapshot;
+delete first.previous;
+await tick();
+assert.equal($('notice').hidden, true);
+assert.doesNotMatch(html(), /Stale snapshot|Previous sample/);
+assert.match(html(), /healthy:4563/);
+""",
+            multiple=True,
+            selected="first",
+        )
+
+    def test_fleet_uses_fresh_gateway_traffic_independently_of_worker_data(self):
+        self.evaluate(
+            r"""
+const first = fixture.fleet[0];
+fixture.fleet = [first];
+first.previous = {...first.snapshot, age_seconds: 20, rps: 19};
+first.snapshot = {ts: '2026-10-25 12:00:20', age_seconds: 1, registry_ok: false, rps: 0};
+await tick();
+assert.match($('endpoint').textContent, /· 0 req\/s$/);
+assert.match($('worker-rows').innerHTML, /Previous sample/);
+first.previous = {ts: first.previous.ts, age_seconds: 31};
+first.snapshot.rps = 4;
+await tick();
+assert.match($('endpoint').textContent, /4 req\/s$/);
+assert.match($('worker-rows').innerHTML, /Stale snapshot/);
+delete first.previous;
+first.snapshot.age_seconds = 30;
+await tick();
+assert.match($('endpoint').textContent, /4 req\/s$/);
+now += 1000;
+intervals.find(timer => timer.delay === 1000).callback();
+assert.doesNotMatch($('endpoint').textContent, /req\/s/);
+""",
+            multiple=True,
+        )
+
+    def test_fleet_partial_rank_health_survives_missing_and_expired_worker_metrics(self):
+        self.evaluate(
+            r"""
+const [first] = fixture.fleet;
+const html = () => $('worker-rows').innerHTML;
+first.interval = 15;
+Object.assign(first.snapshot.summary, {ranks: 16, healthy_ranks: 14});
+await tick();
+assert.match(html(), /class="pill warn">14\/16 ranks/);
+assert.match($('cards').innerHTML, />3K /);
+first.previous = {...first.snapshot, age_seconds: 45, summary: {...first.snapshot.summary, healthy_ranks: 16}};
+first.snapshot = {ts: '2026-10-25 12:00:45', age_seconds: 0, registry_ok: false,
+  summary: {deployment_state: 'degraded', ranks: 16, healthy_ranks: 14, registered_ranks: 16, router_load: 0}};
+await tick();
+$('language').value = 'zh-CN'; $('language').trigger('change');
+assert.match(html(), /上次采样 12:00:00/);
+assert.match(html(), /class="pill warn">14\/16 Rank · 负载 0/);
+assert.doesNotMatch(html(), /16\/16 Rank|注册表不可用|过期/);
+assert.match($('notice-text').textContent, /含上次采样/);
+assert.match($('balance').innerHTML, /30\/40 个健康 rank/);
+first.snapshot.summary.healthy_ranks = 16;
+await tick();
+assert.match(html(), /16\/16 Rank · 负载 0/);
+first.snapshot.summary.healthy_ranks = 14;
+first.previous = {ts: first.previous.ts, age_seconds: 46};
+first.snapshot.summary.router_load = 62;
+await tick();
+assert.match(html(), /快照已过期/);
+assert.match(html(), /class="pill warn">14\/16 Rank · 负载 62/);
+assert.doesNotMatch(html(), /上次采样|注册表不可用/);
+assert.match($('notice-text').textContent, /过期/);
+assert.match($('balance').innerHTML, /30\/40 个健康 rank/);
+delete first.previous;
+for (const deployment_state of ['retrying', 'unverified']) {
+  first.snapshot.summary = {deployment_state};
+  first.snapshot.age_seconds = 60;
+  await tick();
+  assert.doesNotMatch(html(), /过期/);
+  assert.equal($('notice').hidden, true);
+}
+""",
+            multiple=True,
+            selected="first",
         )
 
     def test_same_model_keeps_distinct_router_patterns_when_a_source_disappears(self):

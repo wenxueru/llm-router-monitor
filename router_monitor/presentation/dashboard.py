@@ -124,15 +124,19 @@ def create_dashboard(
             "by_model_stats",
             "worker_rows",
         )
+
+        def compact(snapshot):
+            return {key: snapshot[key] for key in fields if key in snapshot}
+
         result = []
         for name, target in targets.items():
-            snapshot = target.store.snapshot()
+            interval = target.config.interval
+            snapshot, previous = target.store.fleet_observations(max(30, 3 * interval))
             snapshot.setdefault("router_url", target.config.router_url)
-            result.append({
-                "name": name,
-                "interval": target.config.interval,
-                "snapshot": {key: snapshot[key] for key in fields if key in snapshot},
-            })
+            entry = {"name": name, "interval": interval, "snapshot": compact(snapshot)}
+            if previous is not None:
+                entry["previous"] = compact(previous)
+            result.append(entry)
         return JSONResponse(result)
 
     @app.get("/settings/keepalive")
