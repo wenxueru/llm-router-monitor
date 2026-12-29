@@ -22,13 +22,15 @@ class RouterTarget:
 
     def run(self, update: Callable[[dict], None] | None = None) -> None:
         with ExitStack() as resources:
-            collector = RouterCollector(self.config)
+            collector = RouterCollector(self.config, stop=self._stop)
             resources.callback(collector.close)
             resources.callback(self.keepalive.close)
             self.keepalive.start()
             while not self._stop.is_set():
                 try:
                     snapshot = collector.collect()
+                    if self._stop.is_set():
+                        break
                     self.store.publish(snapshot)
                     if update is not None:
                         update(snapshot)

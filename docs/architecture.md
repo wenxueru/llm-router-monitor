@@ -69,6 +69,8 @@ flowchart TB
 3. Prometheus stores `/metrics` samples with their collection timestamps. Each export includes a collection marker and available metric values, including zeros. `/history` merges Prometheus and recent local samples by timestamp.
 4. Adaptive keepalive polls inference counters independently and preserves its quiet period across settings updates. Model mismatch cleanup uses names reported directly by workers.
 
+The collector retries a worker's `GET /metrics` once after 150 ms if the request times out, the connection fails, or the response cannot be parsed or contains no engine samples. It also retries HTTP 408, 429, 500, 502, 503 and 504 unless the response includes `Retry-After`. The retry timeout is capped at one second. Missing metrics stay missing for that poll. SGLang load data from `/v1/loads` is tracked separately.
+
 See [SGLang worker maintenance](guide.md#sglang-worker-maintenance) for modes and cleanup options.
 
 Local and SSH-forwarded dashboards support writes. For a public dashboard, allow only `GET /settings/keepalive` at the reverse proxy.

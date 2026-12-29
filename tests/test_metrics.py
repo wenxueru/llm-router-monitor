@@ -1,7 +1,10 @@
-"""Regression coverage for cumulative counters and Prometheus histograms."""
+"""Worker HTTP collection, Prometheus parsing and counter windows."""
 
 import unittest
-from unittest.mock import patch
+from threading import Event
+from unittest.mock import Mock, patch
+
+import httpx
 
 from router_monitor.collection.metrics import CounterWindow, TokenDeltaWindow, gauge_values, histogram_quantile, metric_samples
 from router_monitor.collection.worker import WorkerMetricsCollector
@@ -74,21 +77,114 @@ class CounterWindowTests(unittest.TestCase):
         self.assertNotIn("ttft_mean_ms", window.observe("x", self.samples(7, 14, "b") + restart, now=80))
 
 
+class WorkerRetryTests(unittest.TestCase):
+    url = "http://worker"
+
+    def setUp(self):
+        self.stop = Event()
+        backoff = patch.object(self.stop, "wait", return_value=False)
+        self.wait = backoff.start()
+        self.addCleanup(backoff.stop)
+
+    def collector(self, *responses):
+        self.get = Mock(side_effect=responses)
+        collector = WorkerMetricsCollector(2, "test-key", transport=httpx.MockTransport(self.get), stop=self.stop)
+        self.addCleanup(collector.close)
+        return collector
+
+    def test_timeout_retries_only_metrics_and_observes_once(self):
+        collector = self.collector(
+            httpx.ReadTimeout("late"), httpx.Response(200, text="sglang:num_running_reqs 3\n"), httpx.Response(503)
+        )
+        with patch.object(collector._counter_window, "observe", return_value={}) as observe:
+            detail = collector.collect([self.url])[self.url]
+        self.assertEqual(detail["running"], 3)
+        self.assertIn("loads", detail["endpoint_errors"])
+        self.wait.assert_called_once_with(0.15)
+        observe.assert_called_once()
+        requests = [call.args[0] for call in self.get.call_args_list]
+        self.assertEqual([r.url.path for r in requests], ["/metrics", "/metrics", "/v1/loads"])
+        self.assertTrue(all(r.method == "GET" and r.headers["authorization"] == "Bearer test-key" for r in requests))
+
+    def test_transient_failure_retries_with_shorter_timeout(self):
+        for failure in (
+            httpx.ConnectError("reset"),
+            httpx.Response(503),
+            httpx.Response(200),
+            httpx.Response(200, text="invalid"),
+            httpx.Response(200, text="sglang:num_running_reqs " + "9" * 400),
+            httpx.Response(200, text="process_start_time_seconds 100\n"),
+        ):
+            with self.subTest(failure=failure):
+                collector = self.collector(failure, httpx.Response(200, text="vllm:num_requests_running 0\n"))
+                samples = collector.fetch_metrics(self.url, timeout=3)
+                self.assertEqual(samples[0]["value"], 0)
+                self.assertEqual([call.args[0].extensions["timeout"]["read"] for call in self.get.call_args_list], [3, 1])
+
+    def test_exhaustion_reports_missing_without_replaying_previous_sample(self):
+        collector = self.collector(
+            httpx.Response(200, text="vllm:num_requests_running 2\n"), httpx.Response(502), httpx.Response(502)
+        )
+        self.assertTrue(collector._fetch_detail(self.url)["metrics_ok"])
+        detail = collector._fetch_detail(self.url)
+        self.assertFalse(detail["metrics_ok"])
+        self.assertNotIn("running", detail)
+        self.assertEqual(self.get.call_count, 3)
+
+    def test_permanent_error_or_retry_after_stops_immediately(self):
+        throttled = httpx.Response(
+            429, headers={"Retry-After": "30", "Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"broken")
+        )
+        for response in (httpx.Response(403), httpx.Response(404), throttled):
+            with self.subTest(response=response):
+                collector = self.collector(response, httpx.Response(200, text="vllm:num_requests_running 3\n"))
+                self.assertFalse(collector._fetch_detail(self.url)["metrics_ok"])
+                self.get.assert_called_once()
+
+    def test_missing_engine_metrics_preserve_independent_loads(self):
+        for retry in (
+            httpx.Response(200, text="process_start_time_seconds 100\n"),
+            httpx.Response(200, text="sglang:num_running_reqs NaN\n"),
+            httpx.Response(503),
+        ):
+            with self.subTest(retry=retry):
+                collector = self.collector(
+                    httpx.Response(200, text="# TYPE sglang:num_running_reqs gauge\n"),
+                    retry,
+                    httpx.Response(200, json={"loads": [{"dp_rank": 0, "num_running_reqs": 3}]}),
+                )
+                detail = collector._fetch_detail(self.url)
+                self.assertFalse(detail["metrics_ok"])
+                self.assertEqual(detail["dp_metrics"], [])
+                self.assertEqual(detail["dp_loads"][0]["num_running_reqs"], 3)
+
+    def test_shutdown_cancels_retry(self):
+        collector = self.collector(httpx.ReadTimeout("late"))
+        self.wait.return_value = True
+        self.assertIsNone(collector.fetch_metrics(self.url))
+        self.stop.set()
+        self.assertIsNone(collector.fetch_metrics(self.url))
+        self.get.assert_called_once()
+
+    def test_shutdown_during_scrape_skips_loads(self):
+        def respond(request):
+            self.stop.set()
+            return httpx.Response(200, text="sglang:num_running_reqs 1\n")
+
+        collector = self.collector()
+        self.get.side_effect = respond
+        collector._fetch_detail(self.url)
+        self.get.assert_called_once()
+
+
 class WorkerHealthTests(unittest.TestCase):
     def collect(self, metrics):
-        collector = WorkerMetricsCollector(2)
-        self.addCleanup(collector.close)
-        with patch.object(
-            collector._http,
-            "fetch",
-            side_effect=lambda url, **_kw: metrics if url.endswith("/metrics") else "",
-        ):
-            return collector._fetch_detail("http://worker")
+        def handle(request):
+            return httpx.Response(200, text=metrics if request.url.path == "/metrics" else "")
 
-    def test_process_metrics_alone_do_not_count_as_worker_coverage(self):
-        detail = self.collect("process_start_time_seconds 100\n")
-        self.assertFalse(detail["metrics_ok"])
-        self.assertEqual(detail["dp_metrics"], [])
+        collector = WorkerMetricsCollector(2, transport=httpx.MockTransport(handle))
+        self.addCleanup(collector.close)
+        return collector._fetch_detail("http://worker")
 
     def test_slow_rank_is_not_masked_by_request_warning(self):
         detail = self.collect('sglang:engine_health_level{tp_rank="0"} 93.6\nsglang:engine_health_level{tp_rank="1"} 2\n')

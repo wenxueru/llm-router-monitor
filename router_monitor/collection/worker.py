@@ -4,7 +4,9 @@ import json
 import logging
 import math
 from collections import defaultdict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Event
 
 import httpx
 
@@ -36,9 +38,12 @@ _RANK_GAUGES = (
 
 
 class WorkerMetricsCollector:
-    def __init__(self, interval: float, api_key: str = "", *, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self, interval: float, api_key: str = "", *, transport: httpx.BaseTransport | None = None, stop: Event | None = None
+    ):
         self._pool = ThreadPoolExecutor(max_workers=8)
         self._http = HttpClient(token=api_key, transport=transport)
+        self._stop = stop or Event()
         self._model_cache: dict[str, str] = {}
         self._counter_window = CounterWindow()
         self._throughput = MovingAverage(interval)
@@ -55,16 +60,51 @@ class WorkerMetricsCollector:
             self._model_cache[worker_url] = model
         return self._model_cache[worker_url]
 
+    def fetch_metrics(
+        self, base_url: str, *, timeout: float = 1, parse: Callable[[str], list[dict]] = metric_samples
+    ) -> list[dict] | None:
+        """Retry only the scrape. The parser must be safe to call twice.
+
+        Return None on failure and [] for a nonblank scrape with no engine samples.
+        """
+        url = f"{base_url}/metrics"
+        received_metadata = False
+        for attempt, limit in enumerate((timeout, min(timeout, 1))):
+            if self._stop.is_set() or (attempt and self._stop.wait(0.15)):
+                return None
+            try:
+                text = self._http.get_text(url, timeout=limit)
+                samples = parse(text)
+                if any(sample["name"].startswith(("sglang:", "vllm:")) for sample in samples):
+                    return samples
+                if text and not text.isspace():
+                    received_metadata = True
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in {408, 429, 500, 502, 503, 504} or "retry-after" in exc.response.headers:
+                    break
+            except (
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+                httpx.DecodingError,
+                ValueError,
+                OverflowError,
+            ):
+                logger.debug("Transient scrape failure for %s", url, exc_info=True)
+            except (httpx.HTTPError, httpx.InvalidURL):
+                logger.debug("Failed to fetch %s", url, exc_info=True)
+                break
+        # A failed retry must not suppress independent load data for a responding worker.
+        return [] if received_metadata else None
+
     def _fetch_detail(self, base_url: str) -> dict:
         """Fetch and aggregate one host's metrics."""
-        text = self._http.fetch(f"{base_url}/metrics", timeout=1)
-        if not text:
+        samples = self.fetch_metrics(base_url)
+        if samples is None:
             return {"metrics_ok": False, "endpoint_errors": {"metrics": "Unavailable or empty response"}}
-
-        samples = metric_samples(text)
         engine = "vllm" if any(s["name"].startswith("vllm:") for s in samples) else "sglang"
-        detail = self.parse_detail(base_url, samples, engine)
-        if engine == "sglang":
+        detail = self.parse_detail(base_url, samples, engine) if samples else {"metrics_ok": False, "dp_metrics": []}
+        if engine == "sglang" and not self._stop.is_set():
             detail.update(self._fetch_loads(base_url))
         return detail
 

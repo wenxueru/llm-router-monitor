@@ -275,7 +275,9 @@ class ApplicationTests(unittest.TestCase):
                     patch("uvicorn.run", side_effect=serve) as web,
                 ):
                     collector.return_value.collect.side_effect = collect
-                    MonitorApplication({"": config}).run()
+                    monitor = MonitorApplication({"": config})
+                    monitor.run()
+                    self.assertEqual(len(monitor.targets[""].store.history()), 1)
                     self.assertEqual(web.call_count, bool(port))
                     warmer.assert_called_once()
                     collector.return_value.close.assert_called_once()

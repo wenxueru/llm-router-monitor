@@ -132,6 +132,8 @@ const fixture = {
 };
 fixture.history = [0, 2].map(offset => ({at: 1792900800 + offset,
   by_model: fixture.snapshot.by_model_stats}));
+// Snapshot age advances with the simulated timers, independent of chart rendering time.
+let now = fixture.history.at(-1).at * 1000;
 let nextTimer = 0;
 const timers = new Map();
 fixture.fleet = [
@@ -141,6 +143,7 @@ fixture.fleet = [
 ];
 const context = {
   URL, document, matchMedia: () => media,
+  Date: class extends Date { static now() { return now; } },
   ResizeObserver: class { observe() {} },
   getComputedStyle: () => ({columnGap: '12px', getPropertyValue: key => {
     const light = root.dataset.theme === 'light';
@@ -215,6 +218,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   const tick = async (delay = Number($('interval').value) * 1000) => {
     const [id, timer] = [...timers].find(([, timer]) => timer.delay === delay);
     timers.delete(id);
+    now += delay;
     await timer.callback();
   };
   ASSERTIONS

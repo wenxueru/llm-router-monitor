@@ -22,11 +22,17 @@ class HttpClient:
         allowed = not self._origins or self._origin(url) in self._origins
         return {"Authorization": f"Bearer {self._token}"} if self._token and allowed else {}
 
+    def get_text(self, url: str, timeout: float) -> str:
+        """Fetch text, preserving HTTP errors for callers that distinguish transient failures."""
+        with self._client.stream("GET", url, timeout=timeout, headers=self._headers(url)) as response:
+            # A broken error body must not mask the status or Retry-After header.
+            response.raise_for_status()
+            response.read()
+            return response.text
+
     def fetch(self, url: str, timeout: float = 2) -> str:
         try:
-            response = self._client.get(url, timeout=timeout, headers=self._headers(url))
-            response.raise_for_status()
-            return response.text
+            return self.get_text(url, timeout)
         except (httpx.HTTPError, httpx.InvalidURL):
             logger.debug("Failed to fetch %s", url, exc_info=True)
             return ""

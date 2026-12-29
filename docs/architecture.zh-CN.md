@@ -69,6 +69,8 @@ flowchart TB
 3. Prometheus 用采集时间戳保存 `/metrics` 的样本。导出包含采集标记和已有的指标值，包括零值。`/history` 按时间合并 Prometheus 样本和近期本地数据。
 4. 自适应保活单独轮询推理计数，热更新时延续静默期。模型不匹配清理使用 worker 直接报告的模型名。
 
+直连 Worker 的 `GET /metrics` 请求超时、连接失败、响应无法解析或缺少引擎指标时，采集器会等待 150 毫秒后重试一次，重试超时上限为 1 秒。HTTP 408、429、500、502、503、504 也会触发重试，除非响应带有 `Retry-After`。本轮缺失的指标不会用旧值填补。SGLang 的 `/v1/loads` 负载数据单独统计。
+
 保活模式和注册清理参数见 [SGLang worker 维护](guide.zh-CN.md#sglang-worker-维护)。
 
 本机和 SSH 转发入口可以修改设置。公开面板时，在反向代理仅放行 `GET /settings/keepalive`。

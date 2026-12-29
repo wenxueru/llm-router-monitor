@@ -5,6 +5,7 @@ import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from threading import Event
 
 from ..config import MonitorConfig
 from ..maintenance.registration import AutoUnregister
@@ -17,13 +18,20 @@ logger = logging.getLogger(__name__)
 
 class RouterCollector:
     def __init__(
-        self, config: MonitorConfig, *, source: RouterSource | None = None, worker_metrics: WorkerMetricsCollector | None = None
+        self,
+        config: MonitorConfig,
+        *,
+        source: RouterSource | None = None,
+        worker_metrics: WorkerMetricsCollector | None = None,
+        stop: Event | None = None,
     ):
         self.config = config
         self._source = source if source is not None else RouterSource(config)
         self._io_pool = ThreadPoolExecutor(max_workers=2)
         self._worker_metrics = (
-            worker_metrics if worker_metrics is not None else WorkerMetricsCollector(config.interval, config.worker_api_key)
+            worker_metrics
+            if worker_metrics is not None
+            else WorkerMetricsCollector(config.interval, config.worker_api_key, stop=stop)
         )
         self._registration = None
         self._previous_requests = None
