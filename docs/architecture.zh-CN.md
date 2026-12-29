@@ -72,3 +72,22 @@ flowchart TB
 保活模式和注册清理参数见 [SGLang worker 维护](guide.zh-CN.md#sglang-worker-维护)。
 
 本机和 SSH 转发入口可以修改设置。公开面板时，在反向代理仅放行 `GET /settings/keepalive`。
+
+## 从共享文件读取 Worker 指标
+
+无法通过 HTTP 直连 Worker 时，可以在自定义 Python 采集器中用 `WorkerSnapshot` 读取共享文件。写入端将 JSON 对象用 gzip 压缩。对象中的 `sid` 是会话 ID，`at` 是以秒为单位的 Unix 时间戳。`models` 和 `metrics` 都以 Worker 基础 URL 为键，分别保存模型 ID 和 Prometheus 指标原文。
+
+```python
+from pathlib import Path
+from threading import Event
+
+from router_monitor.collection.snapshot import WorkerSnapshot
+
+stop = Event()
+source = WorkerSnapshot(Path("workers.json.gz"), session_id="run-1", models={"http://worker:8000": "alpha"}, stop=stop)
+metrics = source.read(["http://worker:8000"])
+```
+
+每轮调用一次 `read`，传入需要采集的 Worker 地址。采集器以本轮开始时的模型配置为准，只返回模型匹配的 Worker 地址和指标原文。即使结果为空，也要用它替换上一轮数据。
+
+采集器会跳过其他会话的快照。默认情况下，生成已满 24 秒或时间戳超前本机至少 5 秒的快照也会被跳过。文件读取或解码失败时最多重试 4 次，累计等待 1.35 秒。调用 `stop.set()` 可中断等待。

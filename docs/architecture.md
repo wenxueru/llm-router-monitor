@@ -72,3 +72,22 @@ flowchart TB
 See [SGLang worker maintenance](guide.md#sglang-worker-maintenance) for modes and cleanup options.
 
 Local and SSH-forwarded dashboards support writes. For a public dashboard, allow only `GET /settings/keepalive` at the reverse proxy.
+
+## Read worker metrics from a shared file
+
+Use `WorkerSnapshot` in a custom Python collector when workers are unreachable over HTTP. The producer writes a gzip-compressed JSON object with a session ID (`sid`), a Unix timestamp in seconds (`at`), and two maps keyed by worker base URL. Store model IDs in `models` and Prometheus text in `metrics`.
+
+```python
+from pathlib import Path
+from threading import Event
+
+from router_monitor.collection.snapshot import WorkerSnapshot
+
+stop = Event()
+source = WorkerSnapshot(Path("workers.json.gz"), session_id="run-1", models={"http://worker:8000": "alpha"}, stop=stop)
+metrics = source.read(["http://worker:8000"])
+```
+
+Call `read` once per poll with the requested worker URLs. It returns Prometheus text keyed by URL for workers matching the expected models at the start of the poll. Replace the previous map even when the result is empty.
+
+The reader skips snapshots from other sessions. By default, it also skips snapshots at least 24 seconds old or at least 5 seconds ahead of the reader's clock. File and decoding errors trigger up to four retries with 1.35 seconds of total backoff. Call `stop.set()` to interrupt the wait.
