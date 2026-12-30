@@ -971,6 +971,56 @@ await tick();
 assert.match($('balance').innerHTML, /Service issues · 2/);
 """)
 
+    def test_unverified_router_does_not_report_a_registry_outage(self):
+        self.evaluate(
+            r"""
+const html = () => $('worker-rows').innerHTML;
+const first = fixture.fleet[0];
+first.previous = {...first.snapshot, age_seconds: 6};
+first.snapshot = {ts: '2026-10-25 12:01:23', age_seconds: 1, registry_ok: false,
+  summary: {deployment_state: 'unverified'}, worker_rows: []};
+await tick();
+assert.match(html(), /class="pill warn">Status unverified</);
+assert.doesNotMatch(html(), /Previous sample/);
+assert.match($('cards').innerHTML, />1\.5K /);
+assert.match(html(), /Worker health is unknown/);
+assert.doesNotMatch(html(), /Registry unavailable/);
+$('language').value = 'zh-CN'; $('language').trigger('change');
+assert.match(html(), /状态校验失败/);
+assert.match(html(), /Worker 健康未知/);
+assert.match(html(), /采样时间<\/span><b>12:01:23/);
+assert.doesNotMatch(html(), /注册表不可用/);
+assert.match($('endpoint').textContent, /1\/3/);
+first.previous = {ts: first.previous.ts, age_seconds: 35};
+first.snapshot.summary.deployment_state = 'retrying';
+await tick();
+assert.match(html(), /class="pill warn">正在重试</);
+assert.doesNotMatch(html(), /状态校验失败|注册表不可用|快照已过期/);
+delete first.previous;
+delete first.snapshot.summary.deployment_state;
+await tick();
+assert.match(html(), /注册表不可用/);
+first.snapshot = fixture.snapshot;
+await tick();
+assert.doesNotMatch(html(), /状态校验失败|注册表不可用|正在重试/);
+""",
+            multiple=True,
+            selected="first",
+        )
+
+    def test_single_router_notice_and_empty_table_agree_on_missing_data(self):
+        self.evaluate(r"""
+fixture.snapshot = {ts: '2026-10-25 12:01:23', age_seconds: 1, registry_ok: false,
+  summary: {deployment_state: 'unverified'}, worker_rows: []};
+await tick();
+assert.equal($('notice-text').textContent, 'Status unverified');
+assert.match($('worker-rows').innerHTML, /Worker health is unknown/);
+delete fixture.snapshot.summary.deployment_state;
+await tick();
+assert.equal($('notice-text').textContent, 'Registry unavailable');
+assert.match($('worker-rows').innerHTML, /Registry unavailable/);
+""")
+
     def test_fleet_distinguishes_late_refresh_missing_observations_and_service_failures(self):
         self.evaluate(
             r"""
@@ -1188,6 +1238,7 @@ assert.match(html(), /Previous sample 12:00:00/);
 ageOneSecond();
 assert.doesNotMatch(html(), /Previous sample|healthy:4563/);
 assert.match(html(), /Stale snapshot/);
+assert.doesNotMatch(html(), /Sample time<\/span><b>12:00:28/);
 assert.match($('cards').innerHTML, />1.5K /);
 assert.match($('notice-text').textContent, /Stale Routers/);
 first.snapshot = fixture.snapshot;

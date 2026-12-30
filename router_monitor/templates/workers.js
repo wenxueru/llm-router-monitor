@@ -1,3 +1,14 @@
+// An adapter may withhold a sample before it can verify which deployment is serving.
+function registryWarning(snapshot, expanded = false) {
+  switch (snapshot.summary?.deployment_state) {
+    case "unverified":
+      return expanded ? "Router status could not be verified. Worker health is unknown." : "Status unverified";
+    case "retrying": return "Retrying";
+    case "degraded": return "Worker metrics unavailable";
+    default: return expanded && snapshot.registry_ok !== false ? "No workers" : "Registry unavailable";
+  }
+}
+
 function createWorkerTable() {
   let routers = [];
   const prefill = $("prefill-header");
@@ -237,8 +248,8 @@ function createWorkerTable() {
       if (CONFIG.multiple) visible.push(summaryRow(router, open, router.stats));
       if (!open) continue;
       if (!groups.length) {
-        const message = !snapshot.ts ? "Connecting" : snapshot.registry_ok === false ? "Registry unavailable" : "No workers";
-        visible.push(emptyRow(snapshot.summary?.deployment_state === "degraded" ? "Worker metrics unavailable" : message));
+        const message = !snapshot.ts ? "Connecting" : registryWarning(snapshot, true);
+        visible.push(emptyRow(message));
       }
       visible.push(...details);
       if (count) {
@@ -387,7 +398,7 @@ function createWorkerTable() {
     if (isRouter) {
       const warning = !snapshot.ts ? "Connecting"
         : router.stale ? "Stale snapshot"
-        : !snapshot.registry_ok ? "Registry unavailable"
+        : !snapshot.registry_ok ? registryWarning(snapshot)
         : !snapshot.prom_ok && !missing ? "Metrics unavailable" : "";
       const diagnostics = [];
       if (missing) diagnostics.push(missing);
@@ -404,7 +415,13 @@ function createWorkerTable() {
         health = badge(t("Previous sample {time}", { time: snapshot.ts.slice(11) }), "warn") + health;
       else if (warning && (router.stale || !degraded))
         health = badge(t(warning), "warn") + health;
-      if (!lines.length) lines.push([t("Health"), t(warning)]);
+      if (warning && !lines.length) {
+        lines.push([t("Status"), t(warning)]);
+        if (!router.stale && stats.deployment_state === "unverified")
+          lines.push([t("Worker health"), t("Unknown")]);
+      }
+      if (snapshot.ts && !router.stale && snapshot.registry_ok === false)
+        lines.push([t("Sample time"), snapshot.ts.slice(11)]);
       const subtitle = open && router.singleModel != null ? modelName(router.singleModel) : "";
       heading = `<div class="router-heading">
         <button class="model-toggle" type="button" data-router-toggle="${view.key}" aria-expanded="${open}" title="${escapeHTML(title)}">

@@ -137,7 +137,7 @@ function status() {
              state.snapshot.summary?.unknown_workers || missingRanks(state.snapshot.summary)) {
     label = "Missing data";
     kind = "wait";
-    if (state.snapshot.registry_ok === false) note = "Registry unavailable";
+    if (state.snapshot.registry_ok === false) note = registryWarning(state.snapshot);
     else if (!state.snapshot.prom_ok && !state.snapshot.summary?.unknown_workers) note = "Metrics unavailable";
   }
   const indicator = $("status");

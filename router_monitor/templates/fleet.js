@@ -20,9 +20,12 @@ function singleSnapshot(snapshot) {
 function routerViewData({ name, interval, snapshot, previous }) {
   const now = Date.now();
   const maxAge = Math.max(30, 3 * interval);
-  const last = snapshot.registry_ok === false && previous?.ts ? previous : null;
+  // A previous registry cannot establish which deployment is currently serving.
+  const deployment = snapshot.summary?.deployment_state;
+  const canReuse = deployment !== "unverified" && deployment !== "retrying";
+  const last = canReuse && snapshot.registry_ok === false && previous?.ts ? previous : null;
   // Traffic and rank health can outlive the last successful worker registry read.
-  const degraded = snapshot.summary?.deployment_state === "degraded";
+  const degraded = deployment === "degraded";
   const observed = snapshot.registry_ok || snapshot.rps != null || degraded;
   const deadline = expiresAt(snapshot, maxAge);
   const liveUntil = observed ? deadline : Infinity;
