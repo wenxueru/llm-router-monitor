@@ -101,8 +101,9 @@ rmon http://127.0.0.1:8080 \
 
 - With multiple Routers, **Worker fleet** starts with a totals row for each Router, including its host and port. Click a name to expand its models and workers. You can keep several Routers open. Click a column heading to sort Router totals and the workers within each model. With one Router, the table starts at the model level.
 - The header counts Routers with a current worker registry. The request rate uses fresh traffic readings, including those from gateways without a registry. Expanding or filtering rows leaves the totals unchanged.
+- **Refresh delayed** means the page is waiting for a fresh snapshot. **Collection overdue** means the snapshot was already stale when it arrived. **Missing data** indicates incomplete observations. Only workers reported unhealthy in the current sample count toward **Service issues**.
 - When a registry read fails, the multi-Router dashboard marks the row with **Previous sample** and its time. Worker totals include the last sample until its age exceeds 30 seconds or three collection intervals, whichever is longer. The row then shows a stale warning and the old values drop out of the totals. History, Prometheus exports and keepalive use actual observations only.
-- A yellow rank count flags partial health. If the Router still reports rank health and load during a gap in worker metrics, the row shows those readings even after the worker sample expires.
+- When the registered rank count is available, the health ratio uses that count as its denominator. Missing ranks appear separately. If the Router still reports rank health and load during a gap in worker metrics, the row shows those readings even after the worker sample expires.
 - If a Router has one model, expand the Router to see its model name and workers together. For multiple models, expand each model independently. Search by Router, model, or worker. Filters narrow the list of workers without changing Router or model totals. Queue time and KV/SWA show the highest observed values. Hover over a dotted underline to see how many workers reported that metric.
 - For SGLang, **Health** counts workers with healthy ranks and no slow or stalled engine. Hover over a health value or focus it with the keyboard to see rank health and metrics coverage.
 - Drag a chart title to reorder it. Drag the lower-right corner to resize all charts and fit the column count to the available width. Double-click the corner to reset the width. The browser remembers the layout and collapsed models.
@@ -124,6 +125,7 @@ Install the [VS Code extension](../vscode/README.md) locally and run the monitor
 
 ### Dashboard settings
 
+- Live readings refresh independently of the charts. Returning to the page triggers an immediate snapshot request.
 - **Display** controls the history window, refresh interval, language, and theme. By default the dashboard refreshes at the fastest Router's sampling interval. The history window applies to the current page. The browser saves the other settings.
 - On a local or port-forwarded dashboard, open **Settings → Keepalive** to adjust SGLang keepalive. If you monitor multiple Routers, select one first. **Apply** changes only that Router's running configuration. Restarting Monitor restores the startup settings.
 

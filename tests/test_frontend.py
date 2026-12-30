@@ -96,7 +96,7 @@ const root = {dataset: {}};
 const document = {
   documentElement: root,
   createElement: () => new Element(),
-  addEventListener() {},
+  addEventListener(event, callback) {this[event] = callback;},
   getElementById: id => elements.get(id) ?? null,
   querySelectorAll: selector => allElements().filter(element => selector.slice(1, -1) in element.attrs),
 };
@@ -178,7 +178,7 @@ const context = {
       const samples = fixture.byRouter?.get(name) ?? (name === 'cold' ? [] : fixture.history);
       return {ok: true, json: async () => samples.slice(-Number(params.get('n')))};
     }
-    return {ok: true, json: async () => fixture.snapshot};
+    return {ok: true, json: async () => structuredClone(fixture.snapshot)};
   },
 };
 vm.createContext(context);
@@ -221,6 +221,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     timers.delete(id);
     now += delay;
     await timer.callback();
+    await flush();
   };
   ASSERTIONS
   for (const chart of renderedCharts.values()) chart.dispose();
@@ -649,6 +650,7 @@ for (const [ranks, level, english, chinese] of [
   worker.health_level = level;
   worker.slow_compute = level > 0 && level < 90;
   worker.status = ranks === 8 && !worker.slow_compute && level < 100 ? 'healthy' : 'unhealthy';
+  await tick();
   for (const [language, label] of [['en', english], ['zh-CN', chinese]]) {
     $('language').value = language; $('language').trigger('change');
     assert.ok($('worker-rows').innerHTML.includes('>' + label + '</span>'), label);
@@ -767,7 +769,7 @@ $('window').value = '120.5';
 $('window').trigger('input');
 $('window').trigger('change');
 await pending;
-await tick(0);
+await flush();
 assert.equal(fixture.requests.at(-1), '/history?n=3615');
 assert.equal($('history-note').textContent, 'Last 120.5 min');
 for (const chart of renderedCharts.values()) {
@@ -801,7 +803,7 @@ $('dismiss-notice').trigger('click');
 assert.equal($('notice').hidden, true);
 await tick();
 assert.equal($('notice').hidden, true);
-assert.equal($('status').textContent, 'Partial connection');
+assert.equal($('status').textContent, 'Missing data');
 $('language').value = 'zh-CN'; $('language').trigger('change');
 assert.equal($('dismiss-notice').attrs['aria-label'], '关闭提示');
 assert.equal($('notice').hidden, true);
@@ -813,24 +815,25 @@ assert.equal($('notice').hidden, true);
 fixture.snapshot.prom_ok = false;
 await tick();
 assert.equal($('notice').hidden, false);
-for (const [failure, message] of [
-  ['history', 'History unavailable'], ['all', 'Service unavailable'],
-]) {
-  $('dismiss-notice').trigger('click');
-  fixture.failed = failure;
-  await tick();
-  assert.equal($('notice').hidden, false);
-  assert.equal($('status').textContent, 'Disconnected');
-  assert.equal($('notice-text').textContent, message);
-  $('dismiss-notice').trigger('click');
-  await tick();
-  assert.equal($('notice').hidden, true);
-  assert.equal($('history-note').title, '2 samples');
-  assert.match($('worker-rows').innerHTML, /warning:4563/);
-}
 fixture.snapshot.prom_ok = true;
-fixture.failed = null;
+fixture.failed = 'history';
 await tick();
+assert.equal($('status').textContent, 'Live');
+assert.equal($('notice').hidden, true);
+assert.equal($('history-warning').textContent, 'History unavailable');
+assert.equal($('history-warning').hidden, false);
+fixture.failed = 'all';
+await tick();
+assert.equal($('status').textContent, 'Disconnected');
+assert.equal($('notice-text').textContent, 'Monitor unreachable');
+$('dismiss-notice').trigger('click');
+await tick(3000);
+assert.equal($('notice').hidden, true);
+assert.equal($('history-note').title, '2 samples');
+assert.match($('worker-rows').innerHTML, /warning:4563/);
+fixture.failed = null;
+await tick(3000);
+assert.equal($('history-warning').hidden, true);
 assert.equal($('status').textContent, 'Live');
 assert.equal($('notice').hidden, true);
 $('health').value = 'unhealthy'; $('health').trigger('change');
@@ -841,6 +844,180 @@ assert.deepEqual(fixture.requests.slice(-2), ['/data', '/history?n=3615']);
 assert.equal($('status').textContent, 'Live');
 """,
             stored={"router-monitor-window": "180"},
+        )
+
+    def test_slow_history_does_not_delay_live_updates_or_overwrite_a_replaced_router(self):
+        self.evaluate(
+            r"""
+const original = context.fetch;
+let resolveHistory;
+let batches = 0;
+context.fetch = async (path, options) => {
+  if (path.startsWith('/history')) {
+    batches++;
+    if (batches === 1) return new Promise(resolve => {resolveHistory = resolve;});
+  }
+  return original(path, options);
+};
+fixture.fleet = [fixture.fleet[0]];
+fixture.snapshot.router_url = 'http://replacement';
+await tick();
+assert.equal(batches, 1);
+fixture.snapshot.summary.tps = 5000;
+fixture.snapshot.router_url = 'http://newest';
+fixture.snapshot.ts = '2026-10-25 12:00:04';
+await tick();
+assert.match($('cards').innerHTML, />5K /);
+assert.equal($('updated').textContent, '12:00:04');
+await tick();
+assert.equal(batches, 1);
+resolveHistory({ok: true, json: async () => []});
+await flush();
+assert.equal(batches, 2);
+assert.equal($('history-note').title, '2 samples');
+assert.equal($('history-warning').hidden, true);
+""",
+            multiple=True,
+        )
+
+    def test_single_router_discards_history_from_replaced_endpoint(self):
+        self.evaluate(r"""
+const original = context.fetch;
+let resolveHistory;
+context.fetch = (path, options) => {
+  if (path.startsWith('/history') && !resolveHistory)
+    return new Promise(resolve => {resolveHistory = resolve;});
+  return original(path, options);
+};
+await tick();
+fixture.snapshot.router_url = 'http://replacement';
+fixture.snapshot.by_model_stats = {newModel: {running: 5}};
+fixture.snapshot.collected_at = fixture.history.at(-1).at + 2;
+fixture.failed = 'history';
+await tick();
+assert.equal($('history-note').title, '0 samples');
+resolveHistory({ok: true, json: async () => fixture.history});
+await flush();
+assert.equal($('history-warning').hidden, false);
+const series = renderedCharts.get('plot-running').getOption().series.filter(Boolean);
+assert.equal(series.length, 1);
+assert.equal(series[0].id, 'newModel');
+""")
+
+    def test_history_requests_leave_room_for_live_traffic(self):
+        self.evaluate(
+            r"""
+const original = context.fetch;
+let active = 0, peak = 0, total = 0;
+context.fetch = async (path, options) => {
+  if (path.startsWith('/history')) {
+    total++;
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+  }
+  return original(path, options);
+};
+fixture.fleet = Array.from({length: 8}, (_, i) => ({...fixture.fleet[0], name: 'router-' + i}));
+await tick();
+assert.equal(total, 8);
+assert.equal(peak, 4);
+assert.equal($('history-warning').hidden, true);
+""",
+            multiple=True,
+        )
+
+    def test_resume_replaces_suspended_request_and_ignores_late_response(self):
+        self.evaluate(
+            r"""
+const original = context.fetch;
+let finish, signal;
+context.fetch = (path, options) => {
+  if (path !== '/data' || finish) return original(path, options);
+  signal = options.signal;
+  return new Promise(resolve => {finish = resolve;});
+};
+const old = tick();
+document.hidden = true;
+document.visibilitychange();
+assert.equal(signal.aborted, false);
+document.hidden = false;
+fixture.snapshot.ts = '2026-10-25 12:01:23';
+await document.visibilitychange();
+assert.equal(signal.aborted, true);
+assert.equal($('updated').textContent, '12:01:23');
+finish({ok: true, json: async () => ({ts: '2026-10-25 12:00:01'})});
+await old;
+assert.equal($('updated').textContent, '12:01:23');
+assert.equal([...timers.values()].filter(t => t.delay === 2000).length, 1);
+""",
+        )
+
+    def test_single_router_expires_totals_even_when_live_requests_fail(self):
+        self.evaluate(r"""
+Object.assign(fixture.snapshot.summary, {registered_ranks: 16, ranks: 48});
+await tick();
+assert.match($('balance').innerHTML, /Service issues · 2/);
+assert.match($('balance').innerHTML, /32 ranks missing/);
+fixture.failed = 'all';
+await tick();
+now += 12000;
+intervals.find(timer => timer.delay === 1000).callback();
+assert.equal($('status').textContent, 'Disconnected');
+assert.doesNotMatch($('balance').innerHTML, /Service issues/);
+assert.doesNotMatch($('cards').innerHTML, /1.5K/);
+fixture.failed = null;
+await tick();
+assert.match($('balance').innerHTML, /Service issues · 2/);
+""")
+
+    def test_fleet_distinguishes_late_refresh_missing_observations_and_service_failures(self):
+        self.evaluate(
+            r"""
+fixture.fleet = [fixture.fleet[0]];
+const s = fixture.snapshot.summary;
+Object.assign(s, {workers: 6, healthy_workers: 2, unknown_workers: 4, unhealthy_workers: 0,
+  registered_ranks: 16, ranks: 48, healthy_ranks: 16, health_missing_workers: 0});
+fixture.snapshot.prom_ok = false;
+await tick();
+assert.equal($('status').textContent, '采集缺失');
+assert.match($('worker-rows').innerHTML, /缺测 32 Rank/);
+assert.match($('worker-rows').innerHTML, /健康 rank<\/span><b>16\/16<\/b>/);
+assert.match($('balance').innerHTML, /缺测 · 4/);
+assert.doesNotMatch($('balance').innerHTML, /16\/48/);
+assert.doesNotMatch($('balance').innerHTML, /服务异常/);
+s.unhealthy_workers = 1;
+s.healthy_workers = 1;
+await tick();
+assert.match($('balance').innerHTML, /pill bad">服务异常 · 1/);
+now += 36000;
+intervals.find(timer => timer.delay === 1000).callback();
+assert.equal($('status').textContent, '刷新延迟');
+assert.match($('notice-text').textContent, /36 秒/);
+assert.doesNotMatch($('balance').innerHTML, /服务异常/);
+assert.doesNotMatch($('endpoint').textContent, /0\/1/);
+assert.match($('worker-rows').innerHTML, /上次采样/);
+fixture.snapshot.age_seconds = 36;
+await document.visibilitychange();
+assert.equal($('status').textContent, '采集超时');
+fixture.snapshot.age_seconds = 0;
+fixture.snapshot.prom_ok = true;
+Object.assign(s, {unknown_workers: 0, registered_ranks: 48, healthy_ranks: 48,
+  unhealthy_workers: 0, healthy_workers: 6, metrics_workers: 6});
+await document.visibilitychange();
+assert.equal($('status').textContent, '实时');
+assert.equal($('notice').hidden, true);
+assert.doesNotMatch($('worker-rows').innerHTML, /缺测 32 Rank/);
+fixture.fleet[0].previous = {ts: '2026-10-25 12:00:00', age_seconds: 60};
+fixture.fleet[0].snapshot = {ts: '2026-10-25 12:01:00', age_seconds: 0, registry_ok: false};
+await tick();
+assert.equal($('updated').textContent, '12:00:00');
+assert.equal($('status').textContent, '采集缺失');
+assert.doesNotMatch($('worker-rows').innerHTML, /上次采样 12:01:00/);
+assert.match($('worker-rows').innerHTML, /快照已过期/);
+""",
+            multiple=True,
+            stored={"router-monitor-language": "zh-CN"},
         )
 
     def test_router_tree_isolates_identical_workers_and_keeps_live_totals(self):
@@ -994,6 +1171,7 @@ first.snapshot = {ts: '2026-10-25 12:00:28', age_seconds: 0, collected_at: at + 
   router_url: fixture.snapshot.router_url, registry_ok: false, by_model_stats: {}};
 await tick();
 assert.match(html(), /class="pill warn">Previous sample 12:00:00/);
+assert.doesNotMatch(html().split('class="worker-router"')[1], /pill bad/);
 assert.match(html(), /class="router-address">router:2730/);
 assert.match($('endpoint').textContent, /1\/3 routers reporting/);
 assert.match(html(), /healthy:4563/);
@@ -1121,19 +1299,32 @@ const values = () => chart.getOption().series.find(s => s?.id === JSON.stringify
 fixture.byRouter = new Map([['first', fixture.history.slice(-1)]]);
 await tick();
 assert.doesNotMatch($('plot-running').innerHTML, /NaN/);
+const original = context.fetch;
+let rejectHistory;
+context.fetch = (path, options) => {
+  if (path.startsWith('/history') && !rejectHistory)
+    return new Promise((_, reject) => {rejectHistory = reject;});
+  return original(path, options);
+};
 fixture.failed = 'history';
-fixture.snapshot.collected_at = start + 6;
-await tick();
-await tick();
+const models = fixture.snapshot.by_model_stats;
+for (const offset of [6, 8, 10]) {
+  fixture.snapshot.collected_at = start + offset;
+  fixture.snapshot.by_model_stats = offset === 8 ? {} : models;
+  await tick();
+}
+rejectHistory(Error('offline'));
+await flush();
 assert.equal($('history-warning').hidden, false);
-assert.equal(values().length, 2);
-assert.equal(values().at(-1)[0], (start + 6) * 1000);
+assert.equal(values().at(-2)[0], (start + 8) * 1000);
+assert.equal(values().at(-2)[1], null);
+assert.equal(values().at(-1)[0], (start + 10) * 1000);
 fixture.failed = null;
-fixture.byRouter.set('first', [0, 2, 4, 6].map(offset => ({
-  at: start + offset, by_model: fixture.snapshot.by_model_stats,
+fixture.byRouter.set('first', [0, 2, 4, 6, 8, 10].map(offset => ({
+  at: start + offset, by_model: offset === 8 ? {} : models,
 })));
 await tick();
-assert.equal(values().length, 4);
+assert.equal(values().length, 6);
 assert.equal($('history-warning').hidden, true);
 """,
             multiple=True,
@@ -1229,7 +1420,7 @@ assert.equal(get(a1).data.length, 3);
 assert.equal(get(a2).data.length, 2);
 assert.equal($('history-warning').hidden, false);
 assert.match($('history-warning').textContent, /second/);
-assert.equal($('status').textContent, 'Partial connection'); // The cold Router has no snapshot yet.
+assert.equal($('status').textContent, 'Missing data'); // The cold Router has no snapshot yet.
 fixture.failedRouter = undefined;
 fixture.fleet[1].snapshot.collected_at = at + 13;
 fixture.requests = [];

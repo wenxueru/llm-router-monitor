@@ -510,9 +510,11 @@ function createTrends() {
 
   function renderCharts(changed = true) {
     const warning = $("history-warning");
-    warning.hidden = !CONFIG.multiple || !state.historyFailures.length;
+    warning.hidden = !state.historyFailures.length;
     if (!warning.hidden)
-      warning.textContent = t("History unavailable for {names}", { names: state.historyFailures.join(", ") });
+      warning.textContent = CONFIG.multiple
+        ? t("History unavailable for {names}", { names: state.historyFailures.join(", ") })
+        : t("History unavailable");
     // The initial language pass runs before the first history request.
     if (!changed || (!state.fleet.length && !charts.size)) return;
     const range = trendWindow();

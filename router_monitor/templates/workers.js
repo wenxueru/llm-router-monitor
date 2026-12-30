@@ -164,7 +164,7 @@ function createWorkerTable() {
     }
   }
 
-  function groupWorkers({ name, snapshot, stale, usingPrevious }) {
+  function groupWorkers({ name, snapshot, stale = state.snapshot.stale, usingPrevious }) {
     const rows = snapshot.worker_rows ?? [];
     const models = new Map();
     for (const row of rows) {
@@ -355,7 +355,8 @@ function createWorkerTable() {
     const { name, snapshot, view } = router;
     const isRouter = model === undefined;
     const label = isRouter ? name : modelName(model);
-    const kind = stats.unhealthy_workers ? "bad" : stats.unknown_workers || !stats.workers ? "warn" : "good";
+    const kind = router.stale || router.usingPrevious ? "warn"
+      : stats.unhealthy_workers ? "bad" : stats.unknown_workers || !stats.workers ? "warn" : "good";
     const unit = snapshot.registry_scope === "deployments" ? "Healthy deployments" : "Healthy workers";
     const title = [
       label,
@@ -377,23 +378,29 @@ function createWorkerTable() {
       if (stats.unhealthy_workers) lines.push([t("Unhealthy"), number(stats.unhealthy_workers)]);
       if (stats.unknown_workers) lines.push([t("Unobserved"), number(stats.unknown_workers)]);
     }
-    if (stats.ranks != null) lines.push([t("Healthy ranks"), `${number(stats.healthy_ranks)}/${number(stats.ranks)}`]);
+    const registered = stats.registered_ranks ?? stats.ranks;
+    const missing = missingRanks(stats);
+    if (registered != null) lines.push([t("Healthy ranks"), `${number(stats.healthy_ranks)}/${number(registered)}`]);
+    if (missing) lines.push([t("Unobserved"), missing]);
     if (stats.metrics_workers != null) lines.push([t("Reporting metrics"), `${number(stats.metrics_workers)}/${number(stats.workers)}`]);
     let heading;
     if (isRouter) {
       const warning = !snapshot.ts ? "Connecting"
         : router.stale ? "Stale snapshot"
         : !snapshot.registry_ok ? "Registry unavailable"
-        : !snapshot.prom_ok ? "Metrics unavailable" : "";
+        : !snapshot.prom_ok && !missing ? "Metrics unavailable" : "";
       const diagnostics = [];
-      if (stats.healthy_ranks != null && (stats.healthy_ranks < stats.ranks || degraded))
+      if (missing) diagnostics.push(missing);
+      if (stats.healthy_ranks != null && (stats.healthy_ranks < registered || (degraded && !missing)))
         diagnostics.push(t("{healthy}/{total} ranks", {
-          healthy: number(stats.healthy_ranks), total: number(stats.ranks),
+          healthy: number(stats.healthy_ranks), total: number(registered),
         }));
       if (stats.router_load != null)
         diagnostics.push(t("Router load {load}", { load: number(stats.router_load) }));
       if (diagnostics.length) health += badge(diagnostics.join(" · "), "warn");
-      if (router.usingPrevious)
+      if (router.stale && state.snapshot.stale && snapshot.registry_ok && snapshot.ts)
+        health = badge(t("Previous sample {time}", { time: snapshot.ts.slice(11) }), "warn");
+      else if (router.usingPrevious)
         health = badge(t("Previous sample {time}", { time: snapshot.ts.slice(11) }), "warn") + health;
       else if (warning && (router.stale || !degraded))
         health = badge(t(warning), "warn") + health;
@@ -438,10 +445,10 @@ function createWorkerTable() {
     return reasons.length ? reasons.join(" · ") : t(row.status);
   }
 
-  function workerRow(row, { view, singleModel }) {
+  function workerRow(row, { view, singleModel, stale, usingPrevious }) {
     const key = encodeURIComponent(row.url),
       open = view.expandedWorkers.has(row.url),
-      kind = { healthy: "good", unhealthy: "bad" }[row.status] || "warn";
+      kind = stale || usingPrevious ? "warn" : { healthy: "good", unhealthy: "bad" }[row.status] || "warn";
     const partial = row.ranks != null && row.healthy_ranks < row.ranks;
     const label = workerHealthLabel(row);
     const lines = [[t("Health"), label]];

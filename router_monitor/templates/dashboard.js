@@ -37,7 +37,7 @@ const state = {
   snapshot: null,
   histories: new Map(),
   historyFailures: [],
-  pending: false,
+  liveRequest: null,
   pollTimer: null,
   error: null,
   receivedAt: 0,
@@ -106,25 +106,26 @@ function snapshotAge(snapshot) {
 
 function status() {
   const age = snapshotAge(state.snapshot);
-  const stale = CONFIG.multiple ? state.snapshot?.stale : isStale(age, CONFIG.collectionSeconds);
   let label = "Live",
     kind = "",
     note = "";
   let noteValues;
   if (state.error) {
-    label = "Disconnected";
-    kind = "bad";
+    label = state.error === "Request timed out" ? "Refresh delayed" : "Disconnected";
+    kind = "wait";
     note = state.error;
   } else if (!state.snapshot?.ts) {
     label = "Connecting";
     kind = "wait";
-  } else if (stale) {
-    label = "Stale snapshot";
+  } else if (state.snapshot.stale) {
+    const delayed = state.snapshot.freshOnArrival;
+    label = delayed ? "Refresh delayed" : "Collection overdue";
     kind = "wait";
-    note = "Data stale · {seconds} s";
+    note = delayed ? "Last sample {seconds} s ago. Waiting for refresh."
+      : "No new sample for {seconds} s.";
     noteValues = { seconds: number(age) };
   } else if (CONFIG.multiple && (state.snapshot.usingPrevious || state.snapshot.reporting < state.fleet.length)) {
-    label = "Partial connection";
+    label = "Missing data";
     kind = "wait";
     if (state.snapshot.usingPrevious)
       note = state.snapshot.hasStale
@@ -132,12 +133,12 @@ function status() {
         : "Totals include previous samples.";
     else if (state.snapshot.hasStale)
       note = "Stale Routers are excluded from totals.";
-  } else if (!state.snapshot.prom_ok || state.snapshot.registry_ok === false) {
-    label = "Partial connection";
+  } else if (!state.snapshot.prom_ok || state.snapshot.registry_ok === false ||
+             state.snapshot.summary?.unknown_workers || missingRanks(state.snapshot.summary)) {
+    label = "Missing data";
     kind = "wait";
-    note = !state.snapshot.prom_ok
-      ? "Metrics unavailable"
-      : "Registry unavailable";
+    if (state.snapshot.registry_ok === false) note = "Registry unavailable";
+    else if (!state.snapshot.prom_ok && !state.snapshot.summary?.unknown_workers) note = "Metrics unavailable";
   }
   const indicator = $("status");
   const statusLabel = t(label);
@@ -220,12 +221,26 @@ function renderCards() {
     notes.push(t("Running {min}–{max}", { min: number(b.minimum), max: number(b.maximum) }));
   if (b.idle > 0) notes.push(t("Idle {count}", { count: number(b.idle) }));
   const warnings = [];
-  if (s.metrics_workers != null && s.metrics_workers < total) warnings.push(metrics);
-  if (s.ranks != null && s.healthy_ranks < s.ranks) warnings.push(rankHealth(s));
+  const unhealthy = state.snapshot?.currentUnhealthy;
+  if (unhealthy > 0)
+    warnings.push(badge(t("Service issues · {count}", { count: number(unhealthy) }), "bad"));
+  if (s.unknown_workers > 0)
+    warnings.push(badge(t("Unobserved · {count}", { count: number(s.unknown_workers) }), "warn"));
+  else if (s.metrics_workers != null && s.metrics_workers < total) warnings.push(badge(metrics, "warn"));
+  if (!CONFIG.multiple && missingRanks(s))
+    warnings.push(badge(missingRanks(s), "warn"));
+  if (s.healthy_ranks != null && s.healthy_ranks < (s.registered_ranks ?? s.ranks))
+    warnings.push(badge(rankHealth(s), "warn"));
   if (s.health_missing_workers > 0)
-    warnings.push(t("Engine health unreported · {count}", { count: number(s.health_missing_workers) }));
+    warnings.push(badge(t("Engine health unreported · {count}", { count: number(s.health_missing_workers) }), "warn"));
   $("balance").innerHTML = notes.map(text => `<span>${escapeHTML(text)}</span>`).join("") +
-    warnings.map(text => badge(text, "warn")).join("");
+    warnings.join("");
+}
+
+function missingRanks(row) {
+  return row?.registered_ranks != null && row.ranks > row.registered_ranks
+    ? t("{count} ranks missing", { count: number(row.ranks - row.registered_ranks) })
+    : "";
 }
 
 function rankHealth(row) {
@@ -233,13 +248,13 @@ function rankHealth(row) {
     ? t("Rank health unreported")
     : t("{healthy}/{total} healthy ranks", {
         healthy: number(row.healthy_ranks),
-        total: number(row.ranks),
+        total: number(row.registered_ranks ?? row.ranks),
       });
 }
 
 function renderOverview() {
   const fleet = CONFIG.multiple ? state.fleet.map(routerViewData) : state.fleet;
-  const snapshot = CONFIG.multiple ? fleetSnapshot(fleet) : fleet[0]?.snapshot;
+  const snapshot = CONFIG.multiple ? fleetSnapshot(fleet) : singleSnapshot(fleet[0]?.snapshot);
   state.snapshot = snapshot;
   const intervals = [...new Set(fleet.map(target => target.interval))].sort((a, b) => a - b);
   if (preferences.autoInterval && intervals.length && preferences.interval !== intervals[0]) {
@@ -251,7 +266,7 @@ function renderOverview() {
   });
   let scope = snapshot?.router_url;
   if (CONFIG.multiple && fleet.length) {
-    scope = snapshot.reporting === fleet.length
+    scope = snapshot.stale || snapshot.reporting === fleet.length
       ? t("{count} routers", { count: fleet.length })
       : t("{count}/{total} routers reporting", { count: snapshot.reporting, total: fleet.length });
   }
@@ -264,9 +279,8 @@ function renderOverview() {
   renderTable(fleet);
 }
 
-async function readJSON(path, options = {}) {
-  const controller = new AbortController(),
-    timeout = setTimeout(() => controller.abort(), 8000);
+async function readJSON(path, options = {}, controller = new AbortController()) {
+  const timeout = setTimeout(() => controller.abort(), 8000);
   try {
     const response = await fetch(path, {
       ...options,
@@ -280,14 +294,13 @@ async function readJSON(path, options = {}) {
   }
 }
 
-function appendSnapshot(cached, snapshot, count) {
-  const point = { at: snapshot.collected_at, by_model: snapshot.by_model_stats };
-  return [...(cached?.samples ?? []), point].slice(-count);
+function historyCount(interval) {
+  return Math.max(1, Math.ceil(preferences.window * 60 / interval));
 }
 
 async function readHistory({ name, interval, snapshot }, count) {
   const query = routerQuery(name);
-  const fetchSamples = (n) => readJSON("/history?n=" + n + (query ? "&" + query : ""));
+  const fetchSamples = (n) => readJSON("/history?n=" + n + (query ? "&" + query : ""), { priority: "low" });
   const cached = state.histories.get(name);
   const last = cached?.samples.at(-1)?.at;
   const at = snapshot?.collected_at;
@@ -298,7 +311,7 @@ async function readHistory({ name, interval, snapshot }, count) {
   if (reusable && at > last) {
     const elapsed = (at - last) / interval;
     if (elapsed < 1.5 && snapshot.by_model_stats)
-      return { count, samples: appendSnapshot(cached, snapshot, count) };
+      return { count, samples: cached.samples.concat({ at, by_model: snapshot.by_model_stats }).slice(-count) };
     const n = Math.ceil(elapsed) + 2;
     if (n < count) {
       const tail = await fetchSamples(n);
@@ -327,74 +340,124 @@ function syncRouters(fleet) {
       replaced.add(name);
     }
   }
-  syncKeepaliveRouters(endpoints, replaced);
+  if (CONFIG.multiple) syncKeepaliveRouters(endpoints, replaced);
   return true;
 }
 
-function showFleet(fleet, error = null) {
-  state.fleet = fleet;
-  state.receivedAt = Date.now();
-  state.error = error;
-  renderOverview();
-  status();
+// Reserve connections for live requests on HTTP/1.1 forwarded ports.
+async function readHistories(fleet, counts, minutes) {
+  const pending = fleet.entries();
+  const results = [];
+  async function load() {
+    for (const [i, target] of pending) {
+      if (minutes !== preferences.window || nextHistory?.changed) return;
+      results[i] = await readHistory(target, counts[i]).catch(() => null);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, fleet.length) }, load));
+  return results;
+}
+
+// Keep one history batch in flight. While it runs, coalesce live updates
+// into a single catch-up using the newest fleet and time window.
+let loadingHistory = false;
+let nextHistory = null;
+async function refreshHistory(fleetChanged) {
+  // Coalesce requests, never observations. A missing point breaks the line
+  // even if the history endpoint stays offline across several live polls.
+  if (!nextHistory || fleetChanged) nextHistory = { changed: fleetChanged, points: new Map() };
+  for (const { name, interval, snapshot } of state.fleet) {
+    if (!snapshot.by_model_stats || snapshot.collected_at == null) continue;
+    const points = nextHistory.points.get(name) ?? [];
+    if (points.at(-1)?.at === snapshot.collected_at) continue;
+    points.push({ at: snapshot.collected_at, by_model: snapshot.by_model_stats });
+    if (points.length > historyCount(interval)) points.shift();
+    nextHistory.points.set(name, points);
+  }
+  if (loadingHistory) return;
+  loadingHistory = true;
+  try {
+    while (nextHistory) {
+      const { fleet } = state;
+      const minutes = preferences.window;
+      let { changed, points } = nextHistory;
+      nextHistory = null;
+      const counts = fleet.map(({ interval }) => historyCount(interval));
+      const results = await readHistories(fleet, counts, minutes);
+      // A Router name may have been reassigned while its old request was in flight.
+      if (minutes !== preferences.window || nextHistory?.changed) continue;
+      state.historyFailures = [];
+      results.forEach((history, index) => {
+        const { name } = fleet[index];
+        const cached = state.histories.get(name);
+        if (!history) {
+          state.historyFailures.push(name);
+          // Omit count so recovery fetches the complete window.
+          const samples = cached?.samples ?? [];
+          const last = samples.at(-1)?.at ?? 0;
+          const fresh = points.get(name)?.filter(point => point.at > last);
+          if (!fresh?.length) return;
+          state.histories.set(name, { samples: samples.concat(fresh).slice(-counts[index]) });
+        } else {
+          if (cached === history) return;
+          state.histories.set(name, history);
+        }
+        changed = true;
+      });
+      trends.render(changed);
+    }
+  } finally {
+    loadingHistory = false;
+  }
 }
 
 async function poll() {
-  if (state.pending) return;
+  if (state.liveRequest) return;
   clearTimeout(state.pollTimer);
-  const minutes = preferences.window;
-  state.pending = true;
+  const controller = new AbortController();
+  state.liveRequest = controller;
+  const started = Date.now();
   try {
-    const fleet = CONFIG.multiple
-      ? await readJSON("/fleet")
-      : [{ name: CONFIG.router, interval: CONFIG.collectionSeconds }];
-    const counts = fleet.map(({ interval }) => Math.max(1, Math.ceil(minutes * 60 / interval)));
-    const load = (target, i) => readHistory(target, counts[i]);
-    let changed = CONFIG.multiple ? syncRouters(fleet) : !state.fleet.length;
-    let results;
-    if (CONFIG.multiple) {
-      // Publish the fleet immediately, even if a history backend is slow.
-      showFleet(fleet);
-      results = await Promise.allSettled(fleet.map(load));
-    } else {
-      const query = routerQuery(CONFIG.router);
-      const [snapshot, history] = await Promise.allSettled([
-        readJSON("/data" + (query ? "?" + query : "")), load(fleet[0], 0),
-      ]);
-      if (snapshot.status === "rejected") throw snapshot.reason;
-      fleet[0].snapshot = snapshot.value;
-      showFleet(fleet, history.status === "rejected" ? "History unavailable" : null);
-      results = [history];
-    }
-    if (minutes !== preferences.window) return;
-    state.historyFailures = [];
-    results.forEach((result, index) => {
-      const { name, snapshot } = fleet[index];
-      const cached = state.histories.get(name);
-      if (result.status === "rejected") {
-        state.historyFailures.push(name);
-        // Keep live points, but omit count so recovery fetches the complete window.
-        if (!snapshot.by_model_stats || !(snapshot.collected_at > (cached?.samples.at(-1)?.at ?? 0))) return;
-        state.histories.set(name, { samples: appendSnapshot(cached, snapshot, counts[index]) });
-      } else {
-        if (cached === result.value) return;
-        state.histories.set(name, result.value);
-      }
-      changed = true;
+    const query = routerQuery(CONFIG.router);
+    const path = CONFIG.multiple ? "/fleet" : "/data" + (query ? "?" + query : "");
+    const data = await readJSON(path, { priority: "high" }, controller);
+    if (state.liveRequest !== controller) return;
+    const fleet = CONFIG.multiple ? data
+      : [{ name: CONFIG.router, interval: CONFIG.collectionSeconds, snapshot: data }];
+    const initial = !state.fleet.length;
+    const changed = syncRouters(fleet);
+    state.fleet = fleet;
+    state.receivedAt = Date.now();
+    state.error = null;
+    renderOverview();
+    // Clear old series as soon as a Router changes, even if history stalls.
+    if (changed && !initial) trends.render();
+    refreshHistory(changed).catch(error => {
+      console.error("Unable to render trends", error);
+      state.historyFailures = state.fleet.map(target => target.name);
+      trends.render(false);
     });
-    trends.render(changed);
   } catch (error) {
-    state.error =
-      error.name === "AbortError"
-        ? "Request timed out"
-        : "Service unavailable";
+    if (state.liveRequest !== controller) return;
+    state.error = error.name === "AbortError" ? "Request timed out" : "Monitor unreachable";
   } finally {
-    state.pending = false;
-    status();
-    // Coalesce window edits made while the previous request was in flight.
-    const delay = minutes === preferences.window ? preferences.interval * 1000 : 0;
-    state.pollTimer = setTimeout(poll, delay);
+    if (state.liveRequest === controller) {
+      state.liveRequest = null;
+      status();
+      const elapsed = Math.max(0, Date.now() - started);
+      const interval = preferences.interval * 1000;
+      const delay = state.error ? Math.min(interval, 3000) : Math.max(0, interval - elapsed);
+      state.pollTimer = setTimeout(poll, delay);
+    }
   }
+}
+
+function resumePolling() {
+  if (document.hidden) return;
+  // A background request can still be carrying a pre-suspend snapshot.
+  state.liveRequest?.abort();
+  state.liveRequest = null;
+  return poll();
 }
 
 function bindControls() {
@@ -455,8 +518,9 @@ function bindControls() {
 
 function initialize() {
   bindControls();
+  document.addEventListener("visibilitychange", resumePolling);
   setInterval(() => {
-    if (CONFIG.multiple && Date.now() > state.snapshot?.expiresAt) renderOverview();
+    if (Date.now() > state.snapshot?.expiresAt) renderOverview();
     status();
   }, 1000);
   applyTheme(false);
