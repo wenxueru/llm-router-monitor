@@ -31,6 +31,8 @@ class SummaryTests(unittest.TestCase):
         self.assertIsNone(summary["prefill_tokens"])
         self.assertEqual(summary["running"], 0)
         self.assertEqual(summary["unhealthy_workers"], 2)
+        self.assertEqual(summary["unhealthy_ranks"], 2)
+        self.assertEqual(result["by_model_stats"]["m"]["unhealthy_ranks"], 1)
         self.assertEqual(summary["coverage"]["running"], 1)
         self.assertIsNone(summary["balance"]["max_mean"])
         self.assertEqual(summary["ttft_mean_ms"], 100)
@@ -119,6 +121,7 @@ class SummaryTests(unittest.TestCase):
                 result = summarize_workers(snapshot, registry)
                 row = result["worker_rows"][0]
                 self.assertEqual(row["status"], expected)
+                self.assertEqual(row["unhealthy_ranks"], int(registered is False))
                 self.assertEqual(result["summary"][expected + "_workers"], 1)
                 self.assertEqual(result["by_model_stats"]["m"][expected + "_workers"], 1)
 
@@ -135,6 +138,7 @@ class SummaryTests(unittest.TestCase):
         snapshot = {"by_model": {"m": list(details)}, "details": details}
         summary = summarize_workers(snapshot, registry)["summary"]
         self.assertEqual(summary["unknown_workers"], 2)
+        self.assertIsNone(summary["unhealthy_ranks"])
         details["http://b"]["health_level"] = 92
         self.assertEqual(summarize_workers(snapshot, registry)["summary"]["healthy_workers"], 1)
 

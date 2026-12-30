@@ -9,7 +9,7 @@ def _worker_row(url: str, workers: list[dict], model: str | None, detail: dict) 
     rank_health_known = all(worker.get("rank_health_known", True) for worker in workers)
     healthy = sum(worker.get("is_healthy") is True for worker in workers)
     expected = len(workers)
-    registry_failed = any(worker.get("is_healthy") is False for worker in workers)
+    unhealthy = sum(worker.get("is_healthy") is False for worker in workers)
     registry_unknown = any(worker.get("is_healthy") is None for worker in workers)
     loads = detail.get("dp_loads", [])
     complete_loads = bool(loads) and (not rank_health_known or len(loads) == expected)
@@ -22,7 +22,7 @@ def _worker_row(url: str, workers: list[dict], model: str | None, detail: dict) 
     stalled = health is not None and health >= 100
     # Only use measured window failures for gateways without rank health.
     low_success = not rank_health_known and health is None and window.get("success_pct", 100) < 90
-    if registry_failed or slow or stalled or low_success:
+    if unhealthy or slow or stalled or low_success:
         status = "unhealthy"
     elif not covered or (registry_unknown and (rank_health_known or health is None)):
         status = "unknown"
@@ -33,7 +33,8 @@ def _worker_row(url: str, workers: list[dict], model: str | None, detail: dict) 
         "model": model or next((w["model_id"] for w in workers if w.get("model_id")), "unknown"),
         "healthy_ranks": healthy if rank_health_known else None,
         "ranks": expected if rank_health_known else None,
-        "registry_failed": registry_failed,
+        "unhealthy_ranks": unhealthy if rank_health_known else None,
+        "registry_failed": unhealthy > 0,
         "status": status,
         "slow_compute": slow,
         "metrics_ok": covered,
@@ -78,6 +79,9 @@ def _summarize_rows(rows: list[dict]) -> dict:
         coverage[key] = len(values)
         return reducer(values) if values else None
 
+    def rank_total(key):
+        return sum(row[key] for row in rows) if all(row.get(key) is not None for row in rows) else None
+
     def window_value(key, weighted=False):
         observed = [row["counter_window"] for row in rows if row["counter_window"].get(key) is not None]
         coverage[key] = len(observed)
@@ -100,10 +104,9 @@ def _summarize_rows(rows: list[dict]) -> dict:
         "unhealthy_workers": statuses["unhealthy"],
         "unknown_workers": statuses["unknown"],
         "metrics_workers": sum(row["metrics_ok"] for row in rows),
-        "ranks": sum(row["ranks"] for row in rows) if all(row["ranks"] is not None for row in rows) else None,
-        "healthy_ranks": sum(row["healthy_ranks"] for row in rows)
-        if all(row["healthy_ranks"] is not None for row in rows)
-        else None,
+        "ranks": rank_total("ranks"),
+        "healthy_ranks": rank_total("healthy_ranks"),
+        "unhealthy_ranks": rank_total("unhealthy_ranks"),
         "health_missing_workers": sum(row["health_level"] is None for row in rows),
         "running": sum(running) if running else None,
         "waiting": aggregate("waiting"),
@@ -152,6 +155,7 @@ def summarize_workers(snapshot: dict, registry: list[dict]) -> dict:
             "metrics_workers",
             "ranks",
             "healthy_ranks",
+            "unhealthy_ranks",
             "health_missing_workers",
         ):
             summary[key] = None

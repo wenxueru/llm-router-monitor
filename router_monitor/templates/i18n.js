@@ -70,6 +70,7 @@ const ZH = {
   healthy: "健康",
   unhealthy: "异常",
   "Rank unhealthy": "rank 不健康",
+  "Unhealthy ranks": "异常 Rank",
   "Healthy ranks": "健康 rank",
   "Reporting metrics": "指标上报",
   Reporting: "已上报",

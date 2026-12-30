@@ -660,7 +660,11 @@ for (const [ranks, level, english, chinese] of [
     assert.equal(html.includes('>' + ranks + '/8</span>'), ranks < 8);
   }
 }
-assert.match($('worker-rows').innerHTML, /健康/);
+Object.assign(worker, {status: 'unhealthy', slow_compute: true, registry_failed: false,
+  healthy_ranks: 7, unhealthy_ranks: 0});
+await tick();
+assert.match($('worker-rows').innerHTML, /计算慢/);
+assert.doesNotMatch($('worker-rows').innerHTML, /rank 不健康|异常 Rank/);
 unavailable().trigger('click');
 assert.match($('worker-rows').innerHTML, /rank 不健康/);
 """)
@@ -1036,10 +1040,12 @@ assert.match($('worker-rows').innerHTML, /健康 rank<\/span><b>16\/16<\/b>/);
 assert.match($('balance').innerHTML, /缺测 · 4/);
 assert.doesNotMatch($('balance').innerHTML, /16\/48/);
 assert.doesNotMatch($('balance').innerHTML, /服务异常/);
-s.unhealthy_workers = 1;
-s.healthy_workers = 1;
+assert.doesNotMatch($('worker-rows').innerHTML, /异常 Rank/);
+Object.assign(s, {unhealthy_workers: 1, healthy_workers: 1, healthy_ranks: 13, unhealthy_ranks: 2});
 await tick();
 assert.match($('balance').innerHTML, /pill bad">服务异常 · 1/);
+assert.match($('worker-rows').innerHTML, /异常 Rank<\/span><b>2<\/b>/);
+assert.match($('worker-rows').innerHTML, /缺测 32 Rank/);
 now += 36000;
 intervals.find(timer => timer.delay === 1000).callback();
 assert.equal($('status').textContent, '刷新延迟');
@@ -1052,7 +1058,7 @@ await document.visibilitychange();
 assert.equal($('status').textContent, '采集超时');
 fixture.snapshot.age_seconds = 0;
 fixture.snapshot.prom_ok = true;
-Object.assign(s, {unknown_workers: 0, registered_ranks: 48, healthy_ranks: 48,
+Object.assign(s, {unknown_workers: 0, registered_ranks: 48, healthy_ranks: 48, unhealthy_ranks: 0,
   unhealthy_workers: 0, healthy_workers: 6, metrics_workers: 6});
 await document.visibilitychange();
 assert.equal($('status').textContent, '实时');

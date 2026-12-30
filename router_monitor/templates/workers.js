@@ -392,6 +392,7 @@ function createWorkerTable() {
     const registered = stats.registered_ranks ?? stats.ranks;
     const missing = missingRanks(stats);
     if (registered != null) lines.push([t("Healthy ranks"), `${number(stats.healthy_ranks)}/${number(registered)}`]);
+    if (!degraded && stats.unhealthy_ranks > 0) lines.push([t("Unhealthy ranks"), number(stats.unhealthy_ranks)]);
     if (missing) lines.push([t("Unobserved"), missing]);
     if (stats.metrics_workers != null) lines.push([t("Reporting metrics"), `${number(stats.metrics_workers)}/${number(stats.workers)}`]);
     let heading;
@@ -452,7 +453,7 @@ function createWorkerTable() {
   function workerHealthLabel(row) {
     if (row.status !== "unhealthy") return t(row.status);
     const reasons = [];
-    if (row.ranks != null && row.healthy_ranks < row.ranks)
+    if (row.ranks != null && (row.registry_failed ?? row.healthy_ranks < row.ranks))
       reasons.push(t("Rank unhealthy"));
     else if (row.registry_failed) reasons.push(t("Upstream unhealthy"));
     if (row.health_level >= 100) reasons.push(t("Suspected stall"));
@@ -470,6 +471,7 @@ function createWorkerTable() {
     const label = workerHealthLabel(row);
     const lines = [[t("Health"), label]];
     if (row.ranks != null) lines.push([t("Healthy ranks"), `${number(row.healthy_ranks)}/${number(row.ranks)}`]);
+    if (row.unhealthy_ranks > 0) lines.push([t("Unhealthy ranks"), number(row.unhealthy_ranks)]);
     lines.push([t("Metrics"), t(row.metrics_ok ? "Reporting" : "Unavailable")]);
     let health = badge(label, kind);
     if (partial) health += `<span class="muted">${number(row.healthy_ranks)}/${number(row.ranks)}</span>`;
