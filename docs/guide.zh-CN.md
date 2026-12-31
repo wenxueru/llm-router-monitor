@@ -12,7 +12,7 @@
 rmon http://127.0.0.1:2730 --metrics-url http://127.0.0.1:29000/metrics --unregister-unavailable-after 0
 ```
 
-这个示例关闭了 SGLang 不可用 Worker 的自动注销。直接传入 URL 时，默认宽限期为 30 分钟。使用 JSON 配置时，默认关闭自动注销。详见[注册清理](#注册清理)。
+这个示例关闭了 SGLang 不可用 Worker 的自动注销。不使用 `--router-config` 时，默认宽限期为 30 分钟。使用 JSON 配置时，默认关闭自动注销。详见[注册清理](#注册清理)。
 
 | 参数 | 用途 |
 | --- | --- |
@@ -21,7 +21,7 @@ rmon http://127.0.0.1:2730 --metrics-url http://127.0.0.1:29000/metrics --unregi
 | `--admin-url URL` | 独立管理接口地址 |
 | `--worker URL` | 添加 Worker，可重复传入 |
 | `--router-type TYPE` | 手动指定 Router 类型 |
-| `--web-port PORT` | 面板端口，默认 `8899`。设为 `0` 时仅显示终端界面 |
+| `--web-port PORT` | 面板端口，默认 `8899`。设为 `0` 时仅显示终端界面，不能同时使用 `--router-config` 或 Prometheus 历史查询 |
 | `--interval 秒数` | 采集间隔，默认 `2` 秒 |
 | `--history-window 分钟数` | 每次打开页面的初始窗口，默认 `180` 分钟（3 小时） |
 
@@ -55,7 +55,7 @@ rmon --router-config routers.local.json --web-port 8899
 - 所有目标共享 Web 端口、初始历史窗口和 Prometheus 历史配置。多 Router 模式需要启用 Web 端口。
 - 各目标独立采集。可通过 `/?router=gateway` 展开示例中的第二个 Router，并在保活设置中预选它。
 - 默认关闭维护操作。按目标配置 `keepalive`、`keepalive_unconditional`、`auto_unregister` 或 `unregister_unavailable_after`。参数见 [SGLang Worker 维护](#sglang-worker-维护)。
-- `routers.local.json` 由 Git 忽略。
+- 本仓库只忽略根目录下的 `routers.local.json`。请勿提交包含凭据的配置文件。
 
 ## 支持的 Router
 
@@ -65,7 +65,7 @@ rmon --router-config routers.local.json --web-port 8899
 | --- | --- |
 | SGLang | `/workers` 提供注册、rank 健康和负载。推理指标从 Worker 采集 |
 | vLLM Production Stack | 从 Router 指标标签发现 Worker |
-| 独立 vLLM | 即使设置了 `--metrics-url`，Worker 指标仍从 `<基础地址>/metrics` 采集。需要认证时设置 `WORKER_API_KEY`。 |
+| 独立 vLLM | 即使设置了 `--metrics-url`，Worker 指标仍从 `<基础地址>/metrics` 采集。若 `/metrics` 需要认证，设置 `ROUTER_API_KEY` 用于发现引擎，设置 `WORKER_API_KEY` 用于采集指标。JSON 配置中对应 `api_key` 和 `worker_api_key`。 |
 | [LiteLLM](https://docs.litellm.ai/docs/proxy/prometheus) | `/model/info` 和部署指标。开启 Prometheus callback |
 | NVIDIA Dynamo | 模型部署与前端指标 |
 | Envoy | 管理接口 `/clusters?format=json` 及上游指标 |
@@ -124,7 +124,11 @@ rmon http://127.0.0.1:8080 \
 
 ### VS Code
 
-在本机安装 [VS Code 扩展](../vscode/README.md)，在提供面板的主机上用同一版本的源码启动监控服务。在命令面板运行 **LLM Router Monitor: Open Dashboard**，输入本机端口。通过 Remote SSH 连接时，使用「端口」面板中「转发地址」里的本地端口。Webview 默认跟随编辑器主题。在**设置 → 显示 → 主题模式**中可单独选择浅色或深色，卡片和表格仍能透出编辑器背景。浏览器和 Webview 分别保存主题偏好。
+1. 在能访问 Router 的主机上[启动监控服务](#连接参数)。使用 Remote SSH 时，在「端口」面板转发看板端口。
+2. 从 [GitHub Releases](https://github.com/wenxueru/llm-router-monitor/releases) 下载对应版本的 `.vsix` 文件，在本机 VS Code 运行 **Extensions: Install from VSIX...** 并选择该文件。
+3. 运行 **LLM Router Monitor: Open Dashboard**，输入本地端口（默认 `8899`）。使用端口转发时，填写「转发地址」里的本地端口。
+
+看板默认跟随编辑器主题。可在「设置 → 显示 → 主题模式」中选择浅色或深色。浏览器单独保存主题偏好。如需自行打包，请参阅[从源码构建扩展](../vscode/README.md#build-from-source)。
 
 ### 面板设置
 
@@ -134,9 +138,11 @@ rmon http://127.0.0.1:8080 \
 
 ### 对比两次排队高峰
 
-![两个模型的吞吐量、排队和延迟趋势，使用模拟数据](images/trends.jpg)
+![两个模型的吞吐量、排队和延迟趋势，使用模拟数据](images/trends.zh-CN.jpg)
 
-图中 Nova-32B 的排队请求在 14:05 左右增多，Atlas-8B 则在 14:06 左右出现高峰。放大任意一张图，其他图表会同步缩放，便于对照同一时段的首 token 延迟和待预填充计算量。
+两个模型的排队峰值都是 14 个请求。14:05 左右，Nova-32B 有约 1.16 万个未缓存 token 等待预填充，平均首 token 延迟为 1.3 秒。一分钟后，Atlas-8B 达到峰值，等待预填充的未缓存 token 约有 8,300 个，平均首 token 延迟为 1.1 秒。
+
+拖动「排队请求」图下方滑块的两端，放大任一高峰，其他图表会同步缩放。
 
 ### 指标缺失时如何排查
 
@@ -238,7 +244,7 @@ rmon http://127.0.0.1:2730 --keepalive-unconditional --unregister-unavailable-af
 ### 注册清理
 
 - `--auto-unregister` 默认关闭。开启后，如果某个已注册模型与 `GET /v1/models` 返回的第一个模型 ID 不符，监控服务可能立即注销整台 Worker 主机及其全部 DP rank。这项检查会跳过宽限期和最终探测。
-- `--unregister-unavailable-after` 设置不可用宽限期。所有 rank 持续不健康且空闲超过宽限期，并且复查判定主机不可用时，Monitor 注销注册记录。直接传入 URL 时默认 `1800` 秒，使用 JSON 配置时默认 `0` 秒（关闭）。
-- 最终探测会请求 `GET /v1/models`。连接失败、连接或读取超时、远端协议异常会被判定为不可用。仅收到 `401` 或 `503` 等 HTTP 响应不会触发注销。Worker 恢复、重新注册或注册表采集失败时，重新计算宽限期。
+- `--unregister-unavailable-after` 设置不可用宽限期。若所有 rank 在宽限期内持续不健康且负载为零，最终探测也确认主机不可达，监控服务会注销该 Worker。不使用 `--router-config` 时默认 `1800` 秒，使用 JSON 配置时默认 `0` 秒（关闭）。
+- 注册表未提供 `load` 时按零负载处理。最终探测会请求 `GET /v1/models`。连接失败、连接或读取超时、远端协议异常会被判定为不可用。仅收到 `401` 或 `503` 等 HTTP 响应不会触发注销。Worker 恢复、重新注册或注册表采集失败时，重新计算宽限期。
 
 本地启动 SGLang Router 需要提供 `RouterArgs` 的兼容 `sglang_router`。运行 `bash scripts/router.sh`，API 默认端口为 `2730`，指标端口为 `29000`。

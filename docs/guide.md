@@ -12,7 +12,7 @@ Enable metrics on the inference service and pass its base URL to `rmon`. If metr
 rmon http://127.0.0.1:2730 --metrics-url http://127.0.0.1:29000/metrics --unregister-unavailable-after 0
 ```
 
-This example disables automatic removal of unavailable SGLang workers. The grace period defaults to 30 minutes when you pass a URL. Cleanup defaults to off in JSON configurations. See [Registration cleanup](#registration-cleanup).
+This example disables automatic removal of unavailable SGLang workers. The grace period defaults to 30 minutes when you run `rmon` without `--router-config`. Cleanup defaults to off in JSON configurations. See [Registration cleanup](#registration-cleanup).
 
 | Option | Purpose |
 | --- | --- |
@@ -21,7 +21,7 @@ This example disables automatic removal of unavailable SGLang workers. The grace
 | `--admin-url URL` | Separate admin endpoint |
 | `--worker URL` | Add a worker. Repeat for multiple endpoints |
 | `--router-type TYPE` | Override automatic detection |
-| `--web-port PORT` | Dashboard port. Default `8899`. Use `0` for terminal only |
+| `--web-port PORT` | Dashboard port. Default `8899`. Use `0` for terminal only, without `--router-config` or Prometheus history |
 | `--interval SECONDS` | Collection interval. Default `2` |
 | `--history-window MINUTES` | Initial chart window in minutes. Default `180` (3 hours) |
 
@@ -55,7 +55,7 @@ rmon --router-config routers.local.json --web-port 8899
 - Targets share the web port, initial history window, and Prometheus history configuration. Enable the web port for multiple Routers.
 - Each target has its own collection loop. Open `/?router=gateway` to expand the second Router and preselect it in Keepalive settings.
 - Maintenance defaults to off. Configure `keepalive`, `keepalive_unconditional`, `auto_unregister`, or `unregister_unavailable_after` per target. See [SGLang worker maintenance](#sglang-worker-maintenance).
-- Git ignores `routers.local.json`.
+- This repository ignores `routers.local.json` only at its root. Keep files containing credentials out of version control.
 
 ## Supported routers
 
@@ -65,7 +65,7 @@ Enable the Router's metrics endpoint or exporter for collection.
 | --- | --- |
 | SGLang | `/workers` provides registration, rank health, and load. Inference metrics come from workers |
 | vLLM Production Stack | Worker discovery from Router metric labels |
-| Standalone vLLM | Worker metrics come from `<base URL>/metrics`, even with `--metrics-url`. Set `WORKER_API_KEY` for authenticated worker requests. |
+| Standalone vLLM | Worker metrics come from `<base URL>/metrics`, even with `--metrics-url`. If `/metrics` requires authentication, set `ROUTER_API_KEY` for discovery and `WORKER_API_KEY` for worker metrics. In JSON, use `api_key` and `worker_api_key`. |
 | [LiteLLM](https://docs.litellm.ai/docs/proxy/prometheus) | `/model/info` and deployment metrics. Enable the Prometheus callback |
 | NVIDIA Dynamo | Model deployments and frontend metrics |
 | Envoy | Admin `/clusters?format=json` and upstream metrics |
@@ -124,7 +124,11 @@ rmon http://127.0.0.1:8080 \
 
 ### VS Code
 
-Install the [VS Code extension](../vscode/README.md) locally and run the monitor from the same checkout on the host serving the dashboard. Run **LLM Router Monitor: Open Dashboard** and enter the local port. For Remote SSH, use the port shown in **Forwarded Address**. The Webview follows the editor theme by default. Choose **Light** or **Dark** in **Settings → Display → Color theme** to override it while keeping the panels translucent. Browser tabs and the Webview remember their themes separately.
+1. [Start the monitor](#connection-options) on a host that can reach your routers. For Remote SSH, forward the dashboard port in the **Ports** view.
+2. Download the matching `.vsix` from [GitHub Releases](https://github.com/wenxueru/llm-router-monitor/releases). In your local VS Code, run **Extensions: Install from VSIX...** and select the file.
+3. Run **LLM Router Monitor: Open Dashboard** and enter the local port (default `8899`). For a forwarded port, use the number in **Forwarded Address**.
+
+The dashboard follows the editor theme by default. Choose **Light** or **Dark** in **Settings → Display → Color theme**. Browser tabs keep their own preference. See [Build from source](../vscode/README.md#build-from-source) to package the extension.
 
 ### Dashboard settings
 
@@ -136,7 +140,9 @@ Install the [VS Code extension](../vscode/README.md) locally and run the monitor
 
 ![Throughput, queue depth and latency for two simulated models](images/trends.jpg)
 
-In this example, Nova-32B's queue grows around 14:05 and Atlas-8B's grows around 14:06. Compare each peak with **Time to first token** and **Queued prefill work** over the same interval. Zooming one chart updates the others.
+Both queues peak at 14 requests. Around 14:05, Nova-32B has about 11.6K uncached tokens waiting for prefill and a mean time to first token of 1.3 s. A minute later, Atlas-8B peaks with about 8.3K tokens and a mean of 1.1 s.
+
+Drag the slider handles below **Queued requests** to zoom in on either peak. All charts follow the same time range.
 
 ### Missing metrics
 
@@ -238,7 +244,7 @@ Random length and budget lower bounds round down to a minimum of 1.
 ### Registration cleanup
 
 - `--auto-unregister` is off by default. If a registered model differs from the first model ID reported by `GET /v1/models`, the monitor can unregister the entire worker host, including all DP ranks. This check bypasses the grace period and final probe.
-- `--unregister-unavailable-after` sets the grace period. Monitor unregisters a worker when all ranks remain unhealthy and idle through the grace period and the final probe confirms unavailability. The default is `1800` seconds for a direct URL and `0` (disabled) for a JSON configuration.
-- The final `GET /v1/models` probe treats connection failures, connect or read timeouts and remote protocol errors as unavailability. An HTTP response such as `401` or `503` alone does not trigger removal. Worker recovery, re-registration, or failed registry collection resets the timer.
+- `--unregister-unavailable-after` sets the grace period. Monitor unregisters a worker when all ranks remain unhealthy with no reported load throughout the grace period and the final probe confirms unavailability. The default is `1800` seconds without `--router-config` and `0` (disabled) for a JSON configuration.
+- A missing `load` field counts as zero. The final `GET /v1/models` probe treats connection failures, connect or read timeouts and remote protocol errors as unavailability. An HTTP response such as `401` or `503` alone does not trigger removal. Worker recovery, re-registration, or failed registry collection resets the timer.
 
 Run `bash scripts/router.sh` with a compatible `sglang_router` runtime exposing `RouterArgs` to start a local SGLang Router. The default API port is `2730` and the metrics port is `29000`.

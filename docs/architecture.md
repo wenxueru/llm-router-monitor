@@ -93,3 +93,17 @@ metrics = source.read(["http://worker:8000"])
 Call `read` once per poll with the requested worker URLs. It returns Prometheus text keyed by URL for workers matching the expected models at the start of the poll. Replace the previous map even when the result is empty.
 
 The reader skips snapshots from other sessions. By default, it also skips snapshots at least 24 seconds old or at least 5 seconds ahead of the reader's clock. File and decoding errors trigger up to four retries with 1.35 seconds of total backoff. Call `stop.set()` to interrupt the wait.
+
+## Development
+
+Run these commands from the repository root with Python 3.10+ and Node.js installed.
+
+```bash
+python -m pip install -e '.[dev]'
+python -m unittest discover -s tests
+ruff check .
+ruff format --check router_monitor tests
+python -m build
+```
+
+[Report a bug](https://github.com/wenxueru/llm-router-monitor/issues) with the router type, monitor version, and a minimal reproduction. Remove credentials from logs and configuration files.

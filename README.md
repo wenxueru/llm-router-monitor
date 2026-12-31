@@ -1,68 +1,55 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/wenxueru/llm-router-monitor/main/docs/images/logo.svg" alt="" width="72">
+  <img src="https://raw.githubusercontent.com/wenxueru/llm-router-monitor/main/docs/images/logo.svg" alt="" width="56">
 </p>
 <h1 align="center">LLM Router Monitor</h1>
-<p align="center">Monitor throughput, queues and latency across LLM routers, models and workers.</p>
+<p align="center">Compare inference throughput, queue depth, and latency across routers, models, and workers.</p>
 
 <p align="center">
-  <a href="https://pypi.org/project/llm-router-monitor/"><img alt="PyPI" src="https://img.shields.io/pypi/v/llm-router-monitor?color=3478c8"></a>
-  <a href="https://github.com/wenxueru/llm-router-monitor/blob/main/pyproject.toml"><img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3478c8"></a>
-  <a href="https://github.com/wenxueru/llm-router-monitor/blob/main/LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache--2.0-16816b"></a>
+  <a href="https://pypi.org/project/llm-router-monitor/"><img alt="PyPI version" src="https://img.shields.io/pypi/v/llm-router-monitor?color=315ee2"></a>
+  <a href="https://github.com/wenxueru/llm-router-monitor/blob/main/pyproject.toml"><img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-315ee2"></a>
+  <a href="https://github.com/wenxueru/llm-router-monitor/blob/main/LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache--2.0-008f79"></a>
 </p>
 <p align="center">
   <a href="https://github.com/wenxueru/llm-router-monitor/blob/main/README.zh-CN.md">简体中文</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md">User guide</a> ·
+  <a href="https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#vs-code">VS Code</a> ·
   <a href="https://github.com/wenxueru/llm-router-monitor/blob/main/docs/architecture.md">Architecture</a>
 </p>
 
-![Live dashboard with two models, four workers and synchronized throughput and queue charts. Simulated data.](https://raw.githubusercontent.com/wenxueru/llm-router-monitor/main/docs/images/dashboard.jpg)
+![Two routers with East expanded to show Atlas-8B and its workers, above three hours of inference trends.](https://raw.githubusercontent.com/wenxueru/llm-router-monitor/main/docs/images/dashboard.jpg)
+
+*Simulated traffic. All four workers are healthy, yet all nine queued requests are on **East → Atlas-8B → gpu-02**.*
 
 ## Quickstart
 
-Use Python 3.10+ and a running router or inference engine with metrics enabled. Replace the URL below with its **base URL**.
+Use Python 3.10+ and a running router or engine with metrics enabled. Replace the SGLang URL below with your service’s base URL.
 
 ```bash
 python -m pip install llm-router-monitor
 rmon http://127.0.0.1:2730 --unregister-unavailable-after 0
 ```
 
-Open [localhost:8899](http://localhost:8899/). By default, `rmon` collects samples every two seconds and keeps history in memory. You can use the dashboard without a Prometheus server.
+Open [localhost:8899](http://localhost:8899/). By default, `rmon` samples every two seconds, keeps history in memory, and shows the last three hours. Prometheus is optional.
 
 > The dashboard listens on `0.0.0.0:8899`. Limit access to trusted clients.
 >
-> For SGLang, the example disables automatic worker removal. When given a URL without the flag, the monitor can unregister a worker if all ranks stay unhealthy and idle for 30 minutes and a final probe fails.
+> This example disables [SGLang worker cleanup](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#registration-cleanup). Without the flag, `rmon` can unregister a worker if all its ranks remain unhealthy with no reported load for 30 minutes and a final probe confirms the worker is unreachable.
 
-For a terminal-only view, append `--web-port 0`. Run `rmon --help` for all options. The full command name is `llm-router-monitor`.
-
-## Investigate a slowdown
-
-1. **Find the affected model.** Drag the slider handles under *Queued requests* to zoom in on a spike. Compare time to first token (TTFT), inter-token latency (ITL) and throughput over the same interval.
-2. **Check individual workers.** Expand the model and sort by queue depth or KV cache usage. Filtering workers preserves the model totals. Hover over an underlined value to check how many workers reported it.
-3. **Inspect a worker.** Click its address to see data-parallel rank details when available. Check whether a few ranks are handling most of the requests.
-
-[Compare two queue spikes](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#compare-two-queue-spikes) · [Explore the HTTP API](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#http-api)
-
-## Supported routers
-
-| Deployment | Where metrics come from |
+| Environment | Command or action |
 | --- | --- |
-| SGLang | Router registrations, rank health and worker metrics |
-| vLLM and vLLM Production Stack | Direct engine metrics or worker discovery from router metric labels |
-| LiteLLM and NVIDIA Dynamo | Gateway or frontend metrics grouped by deployment |
-| Envoy, NGINX Plus and Traefik | Upstream discovery through admin endpoints, exporters or health checks |
-| NGINX OSS, HAProxy, Kong and Ray Serve | Proxy metrics. Add `--worker` for each inference engine |
-
-If the router exposes metrics on a separate port, pass the full URL with `--metrics-url`. When passing a URL directly, `ROUTER_API_KEY` authenticates router requests and `WORKER_API_KEY` authenticates worker requests, including those to discovered addresses. [Connection examples and discovery requirements](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#supported-routers)
+| Standalone vLLM | Run `rmon http://127.0.0.1:8000`. If `/metrics` requires a token, [set both environment variables](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#supported-routers). |
+| Terminal only | Append `--web-port 0` to either `rmon` command. |
+| VS Code | Install the [matching VSIX](https://github.com/wenxueru/llm-router-monitor/releases) locally, run **LLM Router Monitor: Open Dashboard**, and enter the local or forwarded port. |
 
 ## Multiple routers
 
-Save this as `routers.local.json`, replacing the example endpoints. Each key names a row in **Worker fleet**. Expand several Routers to compare their models and workers.
+Save your endpoints in `routers.local.json`. Each name becomes an expandable row in **Worker fleet**.
 
 ```json
 {
-  "Production": { "endpoint": "http://router.example:2730" },
-  "Staging": { "endpoint": "http://staging.example:8000", "interval": 5 }
+  "East": { "endpoint": "http://east.example:2730" },
+  "West": { "endpoint": "http://west.example:2730" }
 }
 ```
 
@@ -70,27 +57,25 @@ Save this as `routers.local.json`, replacing the example endpoints. Each key nam
 rmon --router-config routers.local.json
 ```
 
-Each router has its own collection loop, credentials and history. All targets share one web port. Worker maintenance defaults to off in JSON configurations. [Configure multiple routers](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#multiple-routers)
+Routers share one dashboard. Each has its own credentials, sampling interval, and history. [JSON configurations](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#multiple-routers) disable worker maintenance by default.
 
-## Operations
+## Investigate a slowdown
 
-- **[Prometheus history](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#prometheus-history)** — Scrape `/metrics` for all routers and query past samples across restarts.
-- **[SGLang worker maintenance](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#sglang-worker-maintenance)** — Send optional warm-up requests to selected models or configure registration cleanup. Keepalive generates inference traffic and is off by default.
+- **Locate the queue.** Sort **Queue** from highest to lowest. Expand a router to compare model totals and see the busiest workers in each model.
+- **Compare latency.** Zoom in on a [queue spike](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#compare-two-queue-spikes). The shared cursor aligns throughput, time to first token, and inter-token latency.
+- **Check coverage.** Hover over a health value to distinguish unhealthy ranks from [missing reports](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#missing-metrics).
 
-## Development
+## Supported services
 
-From a checkout, install the development dependencies and run the checks. The frontend tests also require Node.js.
+| Service | Metrics source |
+| --- | --- |
+| SGLang, vLLM, vLLM Production Stack | Engine metrics, plus registration and rank health for SGLang |
+| LiteLLM, NVIDIA Dynamo | Gateway or frontend metrics by deployment |
+| Envoy, NGINX Plus, Traefik | Upstreams discovered through admin APIs, exporters, or health checks |
+| NGINX OSS, HAProxy, Kong, Ray Serve | Proxy counters. Add `--worker` for each inference engine. |
 
-```bash
-python -m pip install -e '.[dev]'
-python -m unittest discover -s tests
-ruff check .
-ruff format --check router_monitor tests
-python -m build
-```
-
-See the [architecture guide](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/architecture.md) for the collection pipeline and module boundaries. When [reporting a bug](https://github.com/wenxueru/llm-router-monitor/issues), include the router type, monitor version and a minimal reproduction with credentials removed.
+[Connection guide](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#supported-routers) · [HTTP API](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#http-api) · [Prometheus history](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/guide.md#prometheus-history) · [Development](https://github.com/wenxueru/llm-router-monitor/blob/main/docs/architecture.md#development) · [Report a bug](https://github.com/wenxueru/llm-router-monitor/issues)
 
 ## License
 
-[Apache License 2.0](https://github.com/wenxueru/llm-router-monitor/blob/main/LICENSE). The dashboard bundles Apache ECharts (Apache-2.0), d3 and ZRender (BSD-3-Clause), and tslib (0BSD).
+[Apache 2.0](https://github.com/wenxueru/llm-router-monitor/blob/main/LICENSE). The dashboard bundles Apache ECharts (Apache-2.0), d3 and ZRender (BSD-3-Clause), and tslib (0BSD).

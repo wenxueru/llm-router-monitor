@@ -93,3 +93,17 @@ metrics = source.read(["http://worker:8000"])
 每轮调用一次 `read`，传入需要采集的 Worker 地址。采集器以本轮开始时的模型配置为准，只返回模型匹配的 Worker 地址和指标原文。即使结果为空，也要用它替换上一轮数据。
 
 采集器会跳过其他会话的快照。默认情况下，生成已满 24 秒或时间戳超前本机至少 5 秒的快照也会被跳过。文件读取或解码失败时最多重试 4 次，累计等待 1.35 秒。调用 `stop.set()` 可中断等待。
+
+## 本地开发
+
+安装 Python 3.10 或更高版本以及 Node.js 后，在仓库根目录运行以下命令。
+
+```bash
+python -m pip install -e '.[dev]'
+python -m unittest discover -s tests
+ruff check .
+ruff format --check router_monitor tests
+python -m build
+```
+
+[反馈问题](https://github.com/wenxueru/llm-router-monitor/issues)时，请附上 Router 类型、监控工具版本和最小复现步骤，并移除日志和配置中的凭据。
