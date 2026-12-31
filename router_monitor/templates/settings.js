@@ -197,9 +197,12 @@ function bindSettings() {
 
   return function syncKeepaliveRouters(endpoints, replaced) {
     const selected = router.value || CONFIG.router;
-    router.replaceChildren(...Array.from(endpoints.keys(), name => new Option(name, name)));
+    // Keep the select's display button intact when the fleet changes.
+    const options = router.options;
+    options.length = 0;
+    for (const name of endpoints.keys()) options[options.length] = new Option(name, name);
     keepalive.disabled = !endpoints.size;
-    if (endpoints.has(selected)) router.value = selected;
+    router.value = endpoints.has(selected) ? selected : (options[0]?.value ?? "");
     if (replaced.has(selected)) {
       resetSettings();
       showPanel(false);

@@ -131,7 +131,11 @@
         </div>
         <form class="settings-panel" id="keepalive-settings" hidden>
           {% if multiple_routers %}
-          <label class="keepalive-target">Router<select id="keepalive-router"></select></label>
+          <label class="keepalive-target">Router
+            <select id="keepalive-router">
+              <button type="button"><selectedcontent></selectedcontent></button>
+            </select>
+          </label>
           {% endif %}
           <fieldset class="settings-fields" id="keepalive-fields" disabled>
             <div class="settings-mode">
@@ -210,32 +214,38 @@
             <div class="meta" id="balance"></div>
           </div>
           <div class="controls">
-            <input
-              id="search"
-              class="search"
-              type="search"
-              placeholder="Router / model / worker"
-              aria-label="Search workers"
-              data-i18n-placeholder="{{ 'Router / model / worker' if multiple_routers else 'Worker or model' }}"
-              data-i18n-aria-label="Search workers"
-            /><select
-              id="model"
-              aria-label="Filter by model"
-              data-i18n-aria-label="Filter by model"
-            >
-              <option value="" data-i18n="All models">
-                All models
-              </option></select
-            ><select
-              id="health"
-              aria-label="Filter by health"
-              data-i18n-aria-label="Filter by health"
-            >
-              <option value="" data-i18n="All states">All states</option>
-              <option value="healthy" data-i18n="Healthy">Healthy</option>
-              <option value="unhealthy" data-i18n="Unhealthy">Unhealthy</option>
-              <option value="unknown" data-i18n="Unobserved">Unobserved</option>
-            </select>
+            <button type="button" class="filter-chip" id="clear-model" hidden></button>
+            <button type="button" class="filter-chip" id="clear-health" hidden></button>
+            <div class="worker-search">
+              <label class="search">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/>
+                </svg>
+                <input
+                  id="search"
+                  type="search"
+                  placeholder="Router / model / worker"
+                  aria-label="Search workers"
+                  data-i18n-placeholder="{{ 'Router / model / worker' if multiple_routers else 'Worker or model' }}"
+                  data-i18n-aria-label="Search workers"
+                />
+              </label>
+              <button
+                type="button"
+                id="filter-trigger"
+                popovertarget="worker-filters"
+                aria-label="Filter workers"
+                data-i18n-aria-label="Filter workers"
+                data-i18n-title="Filter workers"
+                hidden
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 7h4m4 0h10M3 17h10m4 0h4"/>
+                  <circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>
+                </svg>
+              </button>
+              <div id="worker-filters" popover></div>
+            </div>
           </div>
         </div>
         <div class="table-wrap">
@@ -351,13 +361,18 @@
       </section>
       <div class="heading section-title">
         <h2 data-i18n="Inference trends">Inference trends</h2>
+        <div class="trend-legend" id="trend-legend" hidden></div>
         <div class="controls">
           <span class="hint" id="history-note">Last {{ "%g"|format(history_window) }} min</span>
           <button id="reset-colors" type="button" data-i18n="Reset colors" hidden>Reset colors</button>
-          <button id="reset-zoom" type="button" data-i18n="Reset zoom">Reset zoom</button>
+          <button id="reset-zoom" type="button">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 4v6h6M3.5 10A9 9 0 1 1 5 17"/>
+            </svg>
+            <span data-i18n="Reset zoom">Reset zoom</span>
+          </button>
         </div>
       </div>
-      <div class="trend-legend" id="trend-legend" hidden></div>
       <p class="warning" id="history-warning" role="status" hidden></p>
       <section
         id="trends"

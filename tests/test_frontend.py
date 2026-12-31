@@ -215,6 +215,8 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   await flush();
   const $ = id => elements.get(id);
   const unavailable = (name = '') => allElements().find(e => e.dataset.unavailable === encodeURIComponent(name));
+  const choices = key => allElements().filter(e => e.dataset.workerFilter === key);
+  const choice = (key, value) => choices(key).find(e => e.dataset.value === encodeURIComponent(value));
   const workerButton = url => allElements().find(element => element.dataset.worker === encodeURIComponent(url));
   const tick = async (delay = Number($('interval').value) * 1000) => {
     const [id, timer] = [...timers].find(([, timer]) => timer.delay === delay);
@@ -551,9 +553,9 @@ workerButton('http://warning:4563').trigger('click');
 await tick();
 assert.equal(document.activeElement, workerButton('http://warning:4563'));
 assert.match($('worker-rows').innerHTML, /Request success 70%/);
-$('model').value = 'b'; $('model').trigger('change');
+choice('model', 'b').trigger('click');
 $('language').value = 'zh-CN'; $('language').trigger('change');
-assert.equal($('model').value, 'b');
+assert.equal($('clear-model').textContent, 'b');
 assert.equal($('worker-rows').innerHTML.split('<tr class="worker-model">').length, 2);
 assert.match($('worker-rows').innerHTML, />b<\/span>[\s\S]*>0\/2<\/span>/);
 assert.doesNotMatch($('worker-rows').innerHTML, />总计<|>Worker 数</);
@@ -604,6 +606,18 @@ $('search').value = 'warning'; $('search').trigger('input');
 assert.match(html(), />0\/2<\/span>/);
 assert.match(html(), />2,400<\/td>/);
 assert.doesNotMatch(html(), /healthy:4563/);
+assert.match(html(), /Request success 70%/);
+workerButton('http://warning:4563').trigger('click');
+assert.doesNotMatch(html(), /Request success 70%/);
+toggle('b').trigger('click');
+await tick();
+assert.doesNotMatch(html(), /warning:4563/);
+$('search').value = 'unavailable'; $('search').trigger('input');
+assert.match(html(), /unavailable:4563/);
+assert.equal(toggle('b').getAttribute('aria-expanded'), 'true');
+$('search').value = ''; $('search').trigger('input');
+assert.equal(toggle('b').getAttribute('aria-expanded'), 'false');
+assert.deepEqual(JSON.parse(stored['router-monitor-collapsed:']), ['b']);
 toggle('b').trigger('click');
 assert.match(html(), /Request success 70%/);
 """)
@@ -690,7 +704,81 @@ assert.match(html(), /指标上报<\/span><b>1\/1<\/b>/);
 assert.doesNotMatch(html(), /中止|abort/i);
 """)
 
-    def test_single_model_router_keeps_diagnostics_without_duplicate_totals(self):
+    def test_worker_filters_follow_available_choices_and_preserve_focus_on_poll(self):
+        self.evaluate(r"""
+assert.equal($('filter-trigger').hidden, false);
+assert.deepEqual(choices('health').map(e => e.dataset.value), ['healthy', 'unhealthy']);
+choice('model', 'b').trigger('click');
+const before = choice('model', 'b');
+before.focus();
+await tick();
+assert.equal(choice('model', 'b'), before);
+assert.equal(before.getAttribute('aria-pressed'), 'true');
+// An unrelated change in health choices must not lose the focused model.
+fixture.snapshot.worker_rows[1].status = 'unknown';
+await tick();
+assert.equal(document.activeElement, choice('model', 'b'));
+fixture.snapshot.worker_rows[1].status = 'unhealthy';
+await tick();
+$('language').value = 'zh-CN'; $('language').trigger('change');
+assert.equal($('clear-model').textContent, 'b');
+assert.equal($('clear-model').getAttribute('aria-label'), '移除筛选条件「b」');
+assert.match($('worker-filters').innerHTML, /异常/);
+choice('health', 'healthy').trigger('click');
+assert.match($('worker-rows').innerHTML, /无匹配项/);
+assert.equal($('clear-health').hidden, false);
+$('clear-model').trigger('click');
+assert.match($('worker-rows').innerHTML, /healthy:4563/);
+choice('health', 'healthy').trigger('click');
+assert.equal($('clear-health').hidden, true);
+assert.match($('worker-rows').innerHTML, /warning:4563/);
+choice('model', 'b').trigger('click');
+choice('health', 'unhealthy').trigger('click');
+// Both selected values are now the only choices. Neither may remain a hidden filter.
+const [first, second, third] = fixture.snapshot.worker_rows;
+fixture.snapshot.worker_rows = [second, third];
+await tick();
+assert.equal($('filter-trigger').hidden, true);
+assert.equal(document.activeElement, $('search'));
+assert.equal($('clear-model').hidden, true);
+assert.equal($('clear-health').hidden, true);
+assert.equal($('worker-filters').innerHTML, '');
+fixture.snapshot.worker_rows.push(first);
+await tick();
+assert.match($('worker-rows').innerHTML, /healthy:4563/);
+assert.equal(unavailable().getAttribute('aria-expanded'), 'false');
+""")
+
+    def test_worker_filters_show_only_meaningful_groups(self):
+        self.evaluate(r"""
+const [a, b] = fixture.snapshot.worker_rows;
+fixture.snapshot.worker_rows = [a, b];
+b.model = a.model;
+b.status = 'unknown';
+await tick();
+assert.equal(choices('model').length, 0);
+assert.equal($('filter-trigger').hidden, false);
+choice('health', 'unknown').trigger('click');
+assert.match($('worker-rows').innerHTML, /warning:4563/);
+assert.doesNotMatch($('worker-rows').innerHTML, /healthy:4563/);
+b.status = 'healthy';
+b.model = 'a <other>';
+await tick();
+assert.equal($('clear-health').hidden, true);
+assert.equal(choices('health').length, 0);
+assert.match($('worker-filters').innerHTML, /a &lt;other&gt;/);
+choice('model', 'a').trigger('click');
+assert.doesNotMatch($('worker-rows').innerHTML, /warning:4563/);
+fixture.snapshot.worker_rows = [b];
+await tick();
+assert.equal($('filter-trigger').hidden, true);
+assert.match($('worker-rows').innerHTML, /warning:4563/);
+fixture.snapshot.worker_rows = [];
+await tick();
+assert.equal($('filter-trigger').hidden, true);
+""")
+
+    def test_single_model_router_keeps_independent_model_row_and_diagnostics(self):
         self.evaluate(
             r"""
 const html = () => $('worker-rows').innerHTML;
@@ -701,8 +789,17 @@ Object.assign(worker, {model: 'model <one>', hit_pct: 0, hit_ranks: [0, null, 96
 Object.assign(fixture.snapshot.summary, {metrics_workers: 3, healthy_ranks: 24, health_missing_workers: 0});
 fixture.fleet = [fixture.fleet[0], fixture.fleet[2]];
 await tick();
-assert.match(html(), /<small>model &lt;one&gt;<\/small>/);
-assert.doesNotMatch(html(), /class="worker-model"/);
+const modelToggle = () => allElements().find(e => e.dataset.modelToggle === encodeURIComponent(worker.model));
+const routerToggle = () => allElements().find(e => e.dataset.routerToggle === 'first');
+assert.doesNotMatch(html().split('</tr>')[0], /model &lt;one&gt;/);
+assert.match(html(), /class="worker-model"[\s\S]*>model &lt;one&gt;<\/span>/);
+assert.equal(modelToggle().getAttribute('aria-expanded'), 'true');
+modelToggle().trigger('click');
+await tick();
+assert.equal(routerToggle().getAttribute('aria-expanded'), 'true');
+assert.equal(modelToggle().getAttribute('aria-expanded'), 'false');
+assert.ok(!workerButton(worker.url));
+modelToggle().trigger('click');
 assert.match(html(), /title="DP · 0 \/ — \/ 96.3%">0<\/span>/);
 assert.equal($('prefill-header').hidden, true);
 assert.doesNotMatch($('balance').innerHTML, /Metrics|healthy ranks/);
@@ -840,7 +937,7 @@ await tick(3000);
 assert.equal($('history-warning').hidden, true);
 assert.equal($('status').textContent, 'Live');
 assert.equal($('notice').hidden, true);
-$('health').value = 'unhealthy'; $('health').trigger('change');
+choice('health', 'unhealthy').trigger('click');
 assert.equal(unavailable().getAttribute('aria-expanded'), 'true');
 assert.match($('worker-rows').innerHTML, /warning:4563/);
 await tick();
@@ -873,6 +970,7 @@ fixture.snapshot.ts = '2026-10-25 12:00:04';
 await tick();
 assert.match($('cards').innerHTML, />5K /);
 assert.equal($('updated').textContent, '12:00:04');
+assert.match($('endpoint').textContent, /^1 router\b/);
 await tick();
 assert.equal(batches, 1);
 resolveHistory({ok: true, json: async () => []});
@@ -1036,6 +1134,7 @@ fixture.snapshot.prom_ok = false;
 await tick();
 assert.equal($('status').textContent, '采集缺失');
 assert.match($('worker-rows').innerHTML, /缺测 32 Rank/);
+assert.match($('endpoint').textContent, /^1 个 Router/);
 assert.match($('worker-rows').innerHTML, /健康 rank<\/span><b>16\/16<\/b>/);
 assert.match($('balance').innerHTML, /缺测 · 4/);
 assert.doesNotMatch($('balance').innerHTML, /16\/48/);
@@ -1071,6 +1170,20 @@ assert.equal($('updated').textContent, '12:00:00');
 assert.equal($('status').textContent, '采集缺失');
 assert.doesNotMatch($('worker-rows').innerHTML, /上次采样 12:01:00/);
 assert.match($('worker-rows').innerHTML, /快照已过期/);
+// A failure with no usable previous observation must itself become stale.
+fixture.fleet[0].previous = {...fixture.snapshot, age_seconds: null};
+await tick();
+assert.equal($('status').textContent, '采集缺失');
+assert.doesNotMatch($('worker-rows').innerHTML, /上次采样|healthy:4563/);
+now += 31000;
+intervals.find(timer => timer.delay === 1000).callback();
+assert.equal($('status').textContent, '刷新延迟');
+assert.match($('worker-rows').innerHTML, /快照已过期/);
+delete fixture.fleet[0].previous;
+fixture.fleet[0].snapshot.age_seconds = 36;
+await tick();
+assert.equal($('status').textContent, '采集超时');
+assert.match($('worker-rows').innerHTML, /快照已过期/);
 """,
             multiple=True,
             stored={"router-monitor-language": "zh-CN"},
@@ -1097,7 +1210,7 @@ assert.equal(html().match(/class="worker-router"/g).length, 3);
 assert.match(html(), /second &amp; &quot;quoted&quot;/);
 assert.doesNotMatch(html(), /class="worker-model"/);
 assert.match(html(), /Connecting/);
-assert.deepEqual($('model').options.map(o => o.value), ['', 'a', 'b']);
+assert.deepEqual(choices('model').map(e => e.dataset.value), ['a', 'b']);
 const otherData = fixture.fleet[1].snapshot;
 otherData.summary.tps = 2305;
 otherData.worker_rows[0].queue_latency_s = 3.5;
@@ -1133,10 +1246,10 @@ assert.doesNotMatch(html(), />first<|>cold</);
 assert.match(html(), /Request success/);
 $('search').value = ''; $('search').trigger('input');
 assert.equal(toggle(other).getAttribute('aria-expanded'), 'false');
-$('health').value = 'healthy'; $('health').trigger('change');
+choice('health', 'healthy').trigger('click');
 assert.match(html(), /title="2\/3 observed">2,305<\/span>/);
 assert.doesNotMatch(html(), /warning:4563|>cold</);
-$('health').value = ''; $('health').trigger('change');
+$('clear-health').trigger('click');
 fixture.fleet[2].snapshot = {ts: '2026-10-25 12:00:01', registry_ok: false};
 await tick();
 assert.match(html(), /Registry unavailable/);
@@ -1453,7 +1566,8 @@ assert.equal(get(a1).itemStyle.color, '#123abc');
 $('theme').value = 'light'; $('theme').trigger('change');
 assert.equal(get(a1).itemStyle.color, '#123abc');
 $('reset-colors').trigger('click');
-assert.equal(get(a1).itemStyle.color, '#286ac0');
+assert.equal(get(a1).itemStyle.color, '#3966eb');
+assert.match($('trend-legend').innerHTML, /stroke-dasharray="6 3"/);
 assert.equal($('reset-colors').hidden, true);
 const at = fixture.history[0].at;
 fixture.byRouter = new Map([[other, [1, 13].map(offset => ({
@@ -1531,6 +1645,16 @@ assert.equal(renderedCharts.get('plot-success').getOption().series[1].data[0][1]
 load.dispatchAction({type: 'legendUnSelect', name: 'a'});
 load.dispatchAction({type: 'dataZoom', start: 20, end: 80});
 assert.equal(renderedCharts.get('plot-kv').getOption().dataZoom[0].start, 20);
+// A temporary gap in B must not re-enable A in the local legend.
+fixture.snapshot.by_model_stats.b.running = null;
+await tick();
+assert.equal(load.getOption().legend[0].selected.a, false);
+assert.equal($('latest-running').textContent, '');
+fixture.snapshot.by_model_stats.b.running = 2;
+// A can also disappear from this metric and then return on the next poll.
+fixture.snapshot.by_model_stats.a.running = null;
+await tick();
+fixture.snapshot.by_model_stats.a.running = 1;
 await tick();
 assert.equal(renderedCharts.get('plot-running'), load);
 assert.equal(load.getOption().legend[0].selected.a, false);
@@ -1572,7 +1696,8 @@ assert.equal(renderedCharts.get('plot-running').getOption().series[0].data[0][1]
 
 const assertThinLine = () => {
   const series = chart.getOption().series[0];
-  assert.equal(series.lineStyle.width, 1.5);
+  assert.equal(series.lineStyle.width, 1.8);
+  assert.equal(series.lineStyle.cap, 'round');
   assert.ok(series.lineStyle.opacity > 0);
   assert.equal(series.showSymbol, false);
 };
@@ -1636,6 +1761,14 @@ assert.equal($('latest-prefill').textContent, '');
 assert.equal($('latest-running').textContent, '0');
 assert.equal(running.getOption().legend[0].show, false);
 assert.equal(running.getOption().title[0].show, false);
+// ECharts can snap to the synthetic break between samples.
+const plot = $('plot-running');
+plot.style = {setProperty() {}};
+plot.onmouseenter();
+running.dispatchAction({type: 'updateAxisPointer', x: running.convertToPixel({xAxisIndex: 0}, 1792900920000), y: 90});
+assert.equal(plot.dataset.cursor, 'line');
+assert.equal($('latest-running').textContent, '—');
+plot.onmouseleave();
 const format = running.getOption().xAxis[0].axisLabel.formatter;
 assert.match(format(1792900800000), /^\d\d:\d\d$/);
 running.dispatchAction({type: 'dataZoom', start: 20, end: 40});
@@ -1656,6 +1789,54 @@ for (const [id, plot] of renderedCharts) {
 }
 """)
 
+    def test_trend_cursor_tracks_raw_samples_without_losing_spikes(self):
+        self.evaluate(r"""
+const at = 1792900800;
+fixture.history = Array.from({ length: 3600 }, (_, i) => ({
+  at: at + i * 2,
+  by_model: {a: {
+    metrics_workers: i === 999 || i === 1001 ? 0 : 1,
+    running: i === 1000 ? 0 : i === 1001 ? null : 7,
+    ttft_mean_ms: i === 1000 ? 115988 : i === 999 || i === 1001 ? null : 411.22,
+  }},
+}));
+$('window').value = '120';
+await $('window').trigger('change');
+await flush();
+const latency = renderedCharts.get('plot-ttft');
+const load = renderedCharts.get('plot-running');
+const running = $('plot-running');
+const ttft = $('plot-ttft');
+const extent = latency.getModel().getComponent('yAxis').axis.scale.getExtent();
+assert.ok(extent[1] >= 115988, String(extent));
+assert.equal(latency.getOption().series[0].markPoint.data[0].coord[1], 115988);
+assert.equal($('latest-ttft').textContent, '411.22');
+assert.equal($('note-ttft').textContent, 'ms');
+const tip = latency.getOption().tooltip[0].formatter;
+assert.match(tip([{axisValue: at * 1000, value: [at * 1000, 411.22], seriesName: 'a', color: 'blue'}]), /ms.*411\.22/);
+for (const element of [running, ttft]) element.style = {setProperty(k, v) {this[k] = v;}};
+const hover = i => load.trigger('updateaxispointer', {axesInfo: [{axisDim: 'x', value: (at + i * 2) * 1000}]});
+running.onmouseenter();
+hover(1000);
+assert.equal($('latest-running').textContent, '0');
+assert.equal(ttft.dataset.cursor, 'point');
+assert.equal($('latest-ttft').textContent, '1.93');
+assert.equal($('note-ttft').textContent, 'min');
+assert.equal($('plot-prefill').dataset.cursor, undefined);
+hover(1001);
+assert.equal(ttft.dataset.cursor, 'line');
+assert.equal($('latest-ttft').textContent, '—');
+running.onmouseleave();
+hover(1000); // A pending ECharts event must not bring the cursor back.
+assert.equal(ttft.dataset.cursor, undefined);
+assert.equal($('latest-running').textContent, '7');
+assert.equal($('latest-ttft').textContent, '411.22');
+load.dispatchAction({type: 'dataZoom', start: 25, end: 40});
+ttft.ondblclick();
+assert.equal(load.getOption().dataZoom[0].start, 0);
+assert.equal(latency.getOption().dataZoom[0].end, 100);
+""")
+
     def test_chart_units_follow_data_magnitude(self):
         self.evaluate(r"""
 for (const [value, label, formatted] of [
@@ -1667,7 +1848,7 @@ for (const [value, label, formatted] of [
   await tick();
   const option = renderedCharts.get('plot-ttft').getOption();
   assert.equal($('note-ttft').textContent, label);
-  assert.equal(option.yAxis[0].axisLabel.formatter(value), formatted);
+  assert.equal(option.yAxis[0].axisLabel.formatter(value), formatted + (label === 'ms' ? '' : label));
   assert.match(option.tooltip[0].formatter([
     {axisValue: 1792900800000, value: [1792900800000, value], seriesName: 'a', color: 'blue'}
   ]), new RegExp('<b>' + formatted + '</b>'));

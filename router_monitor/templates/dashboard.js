@@ -168,16 +168,26 @@ function fleetLabel() {
   return scope === "mixed" ? "Workers and deployments" : "Worker fleet";
 }
 
+const metricIcons = {
+  throughput: "M2 13h5l4-10 4 18 3-8h4",
+  load: "M4 5h16M4 12h10M4 19h10M18 9l4 3-4 3z",
+  health: "M12 3 4 6v5q0 6 8 10 8-4 8-10V6zM8.5 12l2.5 2.5 5-5",
+  cache: "M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0",
+  latency: "M9 2h6m-3 0v3m6 2 2-2m-8 8 3-3M4 13a8 8 0 1 0 16 0 8 8 0 1 0-16 0",
+  memory: "M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3",
+};
+
 function renderCards() {
   const s = state.snapshot?.summary || {},
     total = s.workers ?? null;
   const defs = [
-    ["Generation", compact(s.tps), "tok/s", coverage("gen_tps")],
+    ["Generation", compact(s.tps), "tok/s", coverage("gen_tps"), metricIcons.throughput],
     [
       "Running / queue",
       `${number(s.running)} / ${number(s.waiting)}`,
       "",
       coverage("running"),
+      metricIcons.load,
     ],
     [
       state.snapshot?.registry_scope === "deployments" ? "Healthy deployments"
@@ -188,25 +198,31 @@ function renderCards() {
         unhealthy: number(s.unhealthy_workers),
         unknown: number(s.unknown_workers),
       }),
+      metricIcons.health,
     ],
     [
       "Prefix cache",
       number(s.hit_pct, 1),
       "%",
       t("60 s token-weighted"),
+      metricIcons.cache,
     ],
     [
       "TTFT mean",
       number(s.ttft_mean_ms),
       "ms",
       coverage("ttft_mean_ms"),
+      metricIcons.latency,
     ],
-    ["KV high-water", number(s.kv_pct, 1), "%", coverage("kv_pct")],
+    ["KV high-water", number(s.kv_pct, 1), "%", coverage("kv_pct"), metricIcons.memory],
   ];
   $("cards").innerHTML = defs
     .map(
-      ([label, value, unit, note]) =>
-        `<div class="card" title="${escapeHTML(note)}"><div class="label">${escapeHTML(t(label))}</div><div class="value">${value} <small>${unit}</small></div></div>`,
+      ([label, value, unit, note, icon]) =>
+        `<div class="card" title="${escapeHTML(note)}">
+          <div class="label"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${icon}"/></svg>${escapeHTML(t(label))}</div>
+          <div class="value">${value} <small>${unit}</small></div>
+        </div>`,
     )
     .join("");
   const b = s.balance || {};
@@ -267,7 +283,7 @@ function renderOverview() {
   let scope = snapshot?.router_url;
   if (CONFIG.multiple && fleet.length) {
     scope = snapshot.stale || snapshot.reporting === fleet.length
-      ? t("{count} routers", { count: fleet.length })
+      ? t(fleet.length === 1 ? "{count} router" : "{count} routers", { count: fleet.length })
       : t("{count}/{total} routers reporting", { count: snapshot.reporting, total: fleet.length });
   }
   $("endpoint").textContent = scope

@@ -23,17 +23,20 @@ function routerViewData({ name, interval, snapshot, previous }) {
   // A previous registry cannot establish which deployment is currently serving.
   const deployment = snapshot.summary?.deployment_state;
   const canReuse = deployment !== "unverified" && deployment !== "retrying";
-  const last = canReuse && snapshot.registry_ok === false && previous?.ts ? previous : null;
+  const last = canReuse && snapshot.registry_ok === false && previous?.ts &&
+    Number.isFinite(previous.age_seconds) && previous.registry_ok !== false ? previous : null;
   // Traffic and rank health can outlive the last successful worker registry read.
   const degraded = deployment === "degraded";
   const observed = snapshot.registry_ok || snapshot.rps != null || degraded;
   const deadline = expiresAt(snapshot, maxAge);
-  const liveUntil = observed ? deadline : Infinity;
   const recentFailure = !observed && !!snapshot.ts && now <= deadline;
-  const workerUntil = last ? expiresAt(last, maxAge) : liveUntil;
+  // A failed read ages too. Keep explicit verification states until resolved.
+  const sample = observed ? snapshot : last ?? snapshot;
+  const timed = observed || (canReuse && !!sample.ts);
+  const workerUntil = last ? expiresAt(last, maxAge) : timed ? deadline : Infinity;
   const stale = now > workerUntil;
-  const usingPrevious = !!(last?.summary && !stale);
-  const live = observed && now <= liveUntil;
+  const usingPrevious = !!(last?.registry_ok && last.summary && !stale);
+  const live = observed && now <= deadline;
   const display = usingPrevious ? { ...last, router_url: snapshot.router_url ?? last.router_url } : snapshot;
   if (usingPrevious && degraded && live) {
     const { deployment_state, healthy_ranks, ranks, registered_ranks, router_load } = snapshot.summary;
@@ -42,8 +45,8 @@ function routerViewData({ name, interval, snapshot, previous }) {
   const registry = !stale && display.registry_ok ? display.summary : null;
   return {
     name, interval, snapshot: display, stale, usingPrevious,
-    freshOnArrival: (observed && liveUntil >= state.receivedAt) || (!!last && workerUntil >= state.receivedAt),
-    sample: observed ? snapshot : last ?? snapshot,
+    freshOnArrival: timed && (observed ? deadline : workerUntil) >= state.receivedAt,
+    sample,
     live, recentFailure, rps: live ? snapshot.rps : null,
     rankStats: live && degraded ? snapshot.summary : registry,
     expiresAt: Math.min(stale ? Infinity : workerUntil, live || recentFailure ? deadline : Infinity),

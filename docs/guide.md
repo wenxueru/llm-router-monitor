@@ -23,7 +23,7 @@ This example disables automatic removal of unavailable SGLang workers. The grace
 | `--router-type TYPE` | Override automatic detection |
 | `--web-port PORT` | Dashboard port. Default `8899`. Use `0` for terminal only |
 | `--interval SECONDS` | Collection interval. Default `2` |
-| `--history-window MINUTES` | Initial chart window. Default `120` |
+| `--history-window MINUTES` | Initial chart window in minutes. Default `180` (3 hours) |
 
 The dashboard listens on `0.0.0.0`. Restrict access to trusted clients. Set `ROUTER_API_KEY` for Router authentication and `WORKER_API_KEY` for worker authentication. The positional URL takes precedence over `--router-url` and `ROUTER_URL`.
 
@@ -48,7 +48,7 @@ Save the Router configuration in `routers.local.json` using dashboard display na
 ```
 
 ```bash
-rmon --router-config routers.local.json --web-port 8899 --history-window 120
+rmon --router-config routers.local.json --web-port 8899
 ```
 
 - Set an HTTP(S) `endpoint` for each target. Supply Router and worker credentials in `api_key` and `worker_api_key`. Other optional fields include `router_type`, `worker_urls`, `metrics_endpoint`, `admin_url`, and `interval`.
@@ -105,10 +105,12 @@ rmon http://127.0.0.1:8080 \
 - **Status unverified** and **Retrying** exclude previous worker data from totals. Hover over or focus the Router status to see the sample time. For a single Router, check the time in the header.
 - **Registry unavailable** means the collector could not read a valid registry. If a recent sample from the same deployment is available, the multi-Router dashboard shows **Previous sample** and its time. Worker totals include the last sample until its age exceeds 30 seconds or three collection intervals, whichever is longer. The row then shows a stale warning and the old values drop out of the totals. History, Prometheus exports and keepalive use actual observations only.
 - When the registered rank count is available, the health ratio uses that count as its denominator. Missing ranks appear separately. If the Router still reports rank health and load during a gap in worker metrics, the row shows those readings even after the worker sample expires.
-- If a Router has one model, expand the Router to see its model name and workers together. For multiple models, expand each model independently. Search by Router, model, or worker. Filters narrow the list of workers without changing Router or model totals. Queue time and KV/SWA show the highest observed values. Hover over a dotted underline to see how many workers reported that metric.
+- Expand a Router to see a separate row for each model, even when there is only one. Expand or collapse each model to show or hide its workers.
+- Search by Router, model, or worker to expand matching rows. The filter button appears beside the search box when workers have different models or health states. Click a selected filter to remove it. Clearing the search and filters restores the previous layout.
+- Filters narrow the list of workers without changing Router or model totals. Queue time and KV/SWA show the highest observed values. Hover over a dotted underline to see how many workers reported that metric.
 - For SGLang, **Health** counts workers with healthy ranks and no slow or stalled engine. Hover over a health value or focus it with the keyboard to see rank health and metrics coverage.
 - Drag a chart title to reorder it. Drag the lower-right corner to resize all charts and fit the column count to the available width. Double-click the corner to reset the width. The browser remembers the layout and collapsed models.
-- **Inference trends** compares all Routers on a shared time axis. Each model has a separate line per Router. Zoom is synchronized across charts. Charts stay in place and show **No data in this time range** when there are no samples. Zero values are plotted normally.
+- **Inference trends** compares all Routers on a shared time axis. Each model has a separate line per Router. Hover over a chart to line up the same time across panels. For a single curve without a chart legend, the header shows the value at the cursor. Move the pointer away to see the latest sample. Zoom is synchronized across charts. Double-click a plot to reset the time range. Charts stay in place and show **No data in this time range** when there are no samples. Zero values are plotted normally.
 - When Routers and models map one to one, the legend shows Router names. Hover over a legend name or focus it with the keyboard to highlight the same line in every chart. Hovering also reveals the model name. Select a color swatch to set a model's color in this browser. **Reset colors** restores the defaults for the listed models. The same model keeps its color across Routers. Line patterns repeat after eight Routers, so use the Router names to isolate overlapping lines. Select a name to hide or show that line across all charts.
 - TTFT and ITL charts connect valid observations. Other charts use dashed lines across missing intervals of up to 30 seconds. Lines break during collection outages or model unavailability.
 - Select × to dismiss the current warning. It returns if the warning changes, the condition recurs, or the page reloads.
@@ -127,7 +129,7 @@ Install the [VS Code extension](../vscode/README.md) locally and run the monitor
 ### Dashboard settings
 
 - Live readings refresh independently of the charts. Returning to the page triggers an immediate snapshot request.
-- **Display** controls the history window, refresh interval, language, and theme. By default the dashboard refreshes at the fastest Router's sampling interval. The history window applies to the current page. The browser saves the other settings.
+- **Display** controls the history window, refresh interval, language, and theme. By default the dashboard refreshes at the fastest Router's sampling interval. Changing the window affects only this page and leaves stored history intact. The browser saves the other settings.
 - On a local or port-forwarded dashboard, open **Settings → Keepalive** to adjust SGLang keepalive. If you monitor multiple Routers, select one first. **Apply** changes only that Router's running configuration. Restarting Monitor restores the startup settings.
 
 ### Compare two queue spikes

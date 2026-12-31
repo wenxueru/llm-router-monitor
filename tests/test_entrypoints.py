@@ -130,7 +130,7 @@ class ConfigTests(unittest.TestCase):
             default = self.invoke()
             self.assertEqual(default.host, "127.0.0.1")
             self.assertEqual(default.router_type, RouterType.auto)
-            self.assertEqual(default.history_window, 120)
+            self.assertEqual(default.history_window, 180)
             self.assertEqual(default.keepalive_mode, "off")
             self.assertEqual(default.keepalive_max_tokens, 64)
             self.assertIsNone(default.keepalive_models)
@@ -532,6 +532,6 @@ class DashboardTests(unittest.TestCase):
             with patch("router_monitor.presentation.dashboard.PackageLoader", return_value=FileSystemLoader(template.parent)):
                 app = create_dashboard({"": RouterTarget(config)})
             with TestClient(app) as client:
-                self.assertEqual(client.get("/").text, "first 2000 120 min")
+                self.assertEqual(client.get("/").text, "first 2000 180 min")
                 template.write_text('second {{ collection_seconds }} {{ "%g"|format(history_window) }}')
-                self.assertEqual(client.get("/").text, "second 2.0 120")
+                self.assertEqual(client.get("/").text, "second 2.0 180")

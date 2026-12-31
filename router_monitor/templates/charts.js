@@ -32,18 +32,26 @@ function createTrends() {
         className: "trend-tooltip",
         transitionDuration: 0,
         displayTransition: false,
-        padding: [9, 12],
+        padding: [7, 10],
         backgroundColor: palette["--panel"],
         borderColor: palette["--line"],
-        textStyle: { color: palette["--text"], fontSize: 11 },
+        textStyle: { color: palette["--text"], fontSize: 12 },
         extraCssText: "max-height:70vh;overflow:auto;border-radius:10px;box-shadow:0 6px 22px #0b16251a;",
       },
     };
   }
   const charts = new Map();
   let hoveredChart;
+  const cursors = new Map();
+  let cursorTime = null;
+  function syncCursor(time) {
+    if (cursorTime === time) return;
+    cursorTime = time;
+    for (const draw of cursors.values()) draw(time);
+  }
   const plottedIds = new WeakMap();
   const observer = new ResizeObserver((entries) => {
+    syncCursor(null);
     for (const { target, contentRect } of entries)
       if (contentRect.width) charts.get(target).resize();
   });
@@ -62,6 +70,7 @@ function createTrends() {
 
   let zoomRange = { start: 0, end: 100 };
   function zoom(start = 0, end = 100, source = null) {
+    syncCursor(null);
     zoomRange = { start, end };
     for (const chart of charts.values()) {
       if (chart === source) continue;
@@ -81,6 +90,16 @@ function createTrends() {
         if (hoveredChart && hoveredChart !== chart) hoveredChart.dispatchAction({ type: "hideTip" });
         hoveredChart = chart;
       };
+      element.onmouseleave = () => {
+        if (hoveredChart !== chart) return;
+        hoveredChart = null;
+        syncCursor(null);
+      };
+      element.ondblclick = () => zoom();
+      chart.on("updateAxisPointer", ({ axesInfo }) => {
+        if (hoveredChart !== chart) return;
+        syncCursor(axesInfo?.find(axis => axis.axisDim === "x")?.value ?? null);
+      });
       // A newly reported metric joins the current zoom window.
       Object.assign(option.dataZoom[0], zoomRange);
       chart.on("datazoom", (event) => {
@@ -95,28 +114,8 @@ function createTrends() {
     if (previous && (previous.length !== ids.length || ids.some((id, i) => id !== previous[i])))
       chart.dispatchAction({ type: "hideTip" }, { silent: true });
     plottedIds.set(chart, ids);
-    // Multi-Router visibility is managed by the shared legend. Avoid copying
-    // every series with getOption() when there is no per-plot selection.
-    if (!CONFIG.multiple) preserveSelection(chart, option);
     chart.setOption(option, { replaceMerge: ["series"] });
     if (ids.includes(highlighted)) chart.dispatchAction({ type: "highlight", seriesId: highlighted });
-  }
-
-  function preserveSelection(chart, option) {
-    // Labels change with the language. Keep selections keyed by series identity.
-    const previous = chart.getOption() ?? {};
-    // ECharts leaves null slots when replaceMerge removes a model.
-    const names = new Map();
-    for (const series of previous.series ?? []) {
-      if (series) names.set(series.id, series.name);
-    }
-    const selected = previous.legend?.[0]?.selected || {};
-    option.legend.selected = Object.fromEntries(
-      option.series.map((series) => [
-        series.name,
-        !option.legend.show || (selected[names.get(series.id)] ?? true),
-      ]),
-    );
   }
 
   function emptyTitle(text, color) {
@@ -125,9 +124,9 @@ function createTrends() {
       text,
       left: "center",
       top: "middle",
-      padding: [7, 12],
+      padding: [6, 10],
       borderRadius: 6,
-      backgroundColor: echarts.color.modifyAlpha(color, 0.09),
+      backgroundColor: echarts.color.modifyAlpha(color, 0.07),
       textStyle: { color, fontSize: 12, fontWeight: 500 },
     };
   }
@@ -202,7 +201,8 @@ function createTrends() {
       if (index > 0) {
         const previous = samples[index - 1].at * 1000;
         if (isStale((at - previous) / 1000, interval)) {
-          data.push([previous + 1, null]);
+          // Keep the break outside either sample's cursor tolerance.
+          data.push([(previous + at) / 2, null]);
           lastObserved = null;
         }
       }
@@ -229,7 +229,17 @@ function createTrends() {
       }
       lastObserved = { index, point };
     }
-    return { data, gaps, isolated: !connected && !gaps.length, peak, low };
+    // A line cannot draw a one-point segment between two outages.
+    const isolated = !connected && !gaps.length;
+    const dots = [];
+    if (!isolated) {
+      const linked = new Set(gaps.flatMap(pair => pair.map(end => end.coord)));
+      for (let i = 0; i < data.length; i++) {
+        if (data[i][1] != null && data[i - 1]?.[1] == null && data[i + 1]?.[1] == null && !linked.has(data[i]))
+          dots.push({ coord: data[i] });
+      }
+    }
+    return { data, gaps, isolated, dots, peak, low };
   }
 
   // Work in display units so tick marks fall on useful values in seconds or minutes.
@@ -241,15 +251,13 @@ function createTrends() {
     return Math.max(integer ? 1 : 0, step * magnitude * divisor);
   }
 
+  const latencyUnits = [[3600000, "h"], [60000, "min"], [1000, "s"], [1, "ms"]];
+
   function chartUnit(def, series) {
     const peak = series.reduce((max, item) => Math.max(max, item.peak), 0);
     const base = t(def.unit ?? def.note.split(" · ")[0]);
     const scales = def.latency
-      ? [
-          [3600000, "h"],
-          [60000, "min"],
-          [1000, "s"],
-        ]
+      ? latencyUnits
       : def.key.endsWith("_pct")
         ? []
         : [
@@ -257,10 +265,8 @@ function createTrends() {
             [1e6, "M"],
             [1e3, "K"],
           ];
-    const [divisor, suffix] = scales.find(([size]) => peak >= size) ?? [
-      1,
-      "",
-    ];
+    const [divisor, suffix] = scales.find(([size]) => peak >= size) ?? [1, ""];
+    const label = def.latency ? suffix || base : [suffix, base].filter(Boolean).join(" ");
     const low = Math.min(peak, ...series.map(item => item.low));
     const interval = tickSize(low, peak, divisor, def.integer);
     // A local legend changes the visible range without rebuilding this option.
@@ -293,11 +299,16 @@ function createTrends() {
         interval: adaptive ? null : interval,
       },
       axisFormat: (value) =>
-        format(value) + (!def.latency && value !== 0 ? suffix : ""),
-      label:
-        def.latency && suffix
-          ? suffix
-          : [suffix, base].filter(Boolean).join(" "),
+        format(value) + (value && divisor > 1 ? suffix : ""),
+      // A spike can put the axis in minutes while the latest latency is in ms.
+      readout: (value) => {
+        if (def.latency && divisor > 1 && Number.isFinite(value) && value < divisor) {
+          const [scale, unit] = latencyUnits.find(([size]) => value >= size) ?? [1, "ms"];
+          return [number(value / scale, 2), unit];
+        }
+        return [format(value), label];
+      },
+      label,
       format,
     };
   }
@@ -324,15 +335,42 @@ function createTrends() {
     const plot = $("plot-" + def.id);
     const unit = chartUnit(def, series);
     const latestValue = (name) =>
-      unit.format(series.find((item) => item.name === name)?.data.at(-1)?.[1]);
+      unit.format(series.find((item) => item.model === name)?.data.at(-1)?.[1]);
     const hasData = series.length > 0;
     const hiddenData = !hasData && sources.some(source => !source.visible &&
       source.samples.some(point => Number.isFinite(point.by_model?.[source.model]?.[def.key])));
     const empty = hasData ? "" : t(hiddenData ? "All series hidden" : "No data in this time range");
     const scrollTip = series.length > 12 || series.length * 22 + 44 > document.documentElement.clientHeight * 0.7;
+    // Missing metrics must not reset the local legend's selection.
     const localLegend = !CONFIG.multiple && sources.length > 1;
-    $("latest-" + def.id).textContent = sources.length === 1 && hasData ? latestValue(series[0].name) : "";
-    $("note-" + def.id).textContent = unit.label;
+    const latest = $("latest-" + def.id), note = $("note-" + def.id);
+    const single = !localLegend && series.length === 1 ? series[0] : null;
+    const readout = (value) => {
+      const [text, label] = single ? unit.readout(value) : ["", unit.label];
+      if (latest.textContent !== text) latest.textContent = text;
+      if (note.textContent !== label) note.textContent = label;
+    };
+    // Draw lightweight guides across panels, leaving the tooltip on the source
+    // plot. Each grid has its own pixel offset because tick labels vary in width.
+    const top = localLegend ? 36 : 12;
+    const draw = (time) => {
+      const active = hasData && Number.isFinite(time) && time >= start && time <= end;
+      const value = active && single ? nearestValue(single, def.key, time / 1000) : single?.data.at(-1)?.[1];
+      readout(value);
+      if (!active) {
+        delete plot.dataset.cursor;
+        return;
+      }
+      const chart = charts.get(plot);
+      plot.dataset.cursor = Number.isFinite(value) ? "point" : "line";
+      plot.style.setProperty("--cursor-x", chart.convertToPixel({ xAxisIndex: 0 }, time) + "px");
+      plot.style.setProperty("--cursor-top", top + "px");
+      if (Number.isFinite(value)) {
+        plot.style.setProperty("--cursor-y", chart.convertToPixel({ yAxisIndex: 0 }, value) + "px");
+        plot.style.setProperty("--cursor-color", single.color);
+      }
+    };
+    const tickLabel = { color: palette["--muted"], fontSize: 11.5, hideOverlap: true, margin: 8 };
     const base = chartBase(palette);
     updatePlot("plot-" + def.id, {
       ...base,
@@ -344,31 +382,34 @@ function createTrends() {
       legend: {
         type: "scroll",
         show: hasData && localLegend,
+        // ECharts keeps selections by name across polls. Release a local
+        // selection when its legend disappears and the last model stands alone.
+        selected: !CONFIG.multiple && single ? { [single.model]: true } : {},
         left: 0,
         right: 0,
         top: 0,
-        itemWidth: 12,
-        itemHeight: 7,
+        itemWidth: 20,
+        itemHeight: 3,
         icon: "roundRect",
-        textStyle: { color: palette["--muted"], fontSize: 10 },
+        textStyle: { color: palette["--muted"], fontSize: 11 },
         pageTextStyle: { color: palette["--muted"] },
         pageIconColor: palette["--blue"],
         pageIconInactiveColor: palette["--line"],
         formatter: (name) => {
-          const label = echarts.format.truncateText(name, 156, "10px system-ui", "…");
+          const label = echarts.format.truncateText(modelName(name), 156, "11px system-ui", "…");
           return label + "  " + latestValue(name);
         },
         tooltip: {
           show: true,
           formatter: ({ name }) =>
-            `${escapeHTML(name)}<br>${t("Latest sample")}: ${latestValue(name)} ${escapeHTML(unit.label)}`,
+            `${escapeHTML(modelName(name))}<br>${t("Latest sample")}: ${latestValue(name)} ${escapeHTML(unit.label)}`,
         },
       },
       grid: {
-        top: localLegend ? 38 : 15,
-        left: 0,
-        right: 14,
-        bottom: 31,
+        top,
+        left: 2,
+        right: 15,
+        bottom: 24,
         containLabel: true,
       },
       xAxis: {
@@ -376,14 +417,12 @@ function createTrends() {
         min: start,
         max: end,
         show: hasData,
-        splitNumber: 3,
-        axisLine: { lineStyle: { color: palette["--line"] } },
+        splitNumber: 4,
+        splitLine: { show: hasData, lineStyle: { color: palette["--line"], opacity: 0.45 } },
+        axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: palette["--muted"],
-          fontSize: 10,
-          hideOverlap: true,
-          margin: 10,
+          ...tickLabel,
           formatter: (value) => {
             const label = clock.format(value);
             const visibleMs = (end - start) * (zoomRange.end - zoomRange.start) / 100;
@@ -397,16 +436,8 @@ function createTrends() {
         scale: true,
         ...unit.bounds,
         splitNumber: 5,
-        axisLabel: {
-          color: palette["--muted"],
-          fontSize: 10,
-          hideOverlap: true,
-          margin: 10,
-          formatter: unit.axisFormat,
-        },
-        splitLine: {
-          lineStyle: { color: palette["--line"], type: [3, 4] },
-        },
+        axisLabel: { ...tickLabel, formatter: unit.axisFormat },
+        splitLine: { show: hasData, lineStyle: { color: palette["--line"], type: [3, 3] } },
       },
       tooltip: {
         ...base.tooltip,
@@ -418,23 +449,25 @@ function createTrends() {
         axisPointer: {
           type: "line",
           snap: true,
-          lineStyle: { color: palette["--muted"], type: "dashed" },
+          lineStyle: { opacity: 0 },
         },
         formatter: (params) => {
           const time = params[0]?.axisValue;
           if (!Number.isFinite(time)) return "";
           const rows = CONFIG.multiple
             ? series.map((item) => ({
-                label: item.tooltip, color: item.color, value: nearestValue(item, def.key, time / 1000),
+                label: item.tooltip, color: item.color, type: item.type, value: nearestValue(item, def.key, time / 1000),
               }))
             : params.map((param) => ({
-                label: param.seriesName, color: param.color, value: param.value[1],
+                label: modelName(param.seriesName), color: param.color, value: param.value[1],
               }));
           rows.sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
-          return `<div class="trend-tip-heading"><b>${clock.format(time)}</b>${escapeHTML(unit.label)}</div>` +
-            rows.map(({ label, color, value }) =>
-              `<div class="trend-tip"><i style="background:${color}"></i><span>${escapeHTML(label)}</span><b>${unit.format(value)}</b></div>`,
-            ).join("");
+          const readout = rows.length === 1 ? unit.readout(rows[0].value) : null;
+          return `<div class="trend-tip-heading"><b>${clock.format(time)}</b>${escapeHTML(readout?.[1] ?? unit.label)}</div>` +
+            rows.map(({ label, color, type, value }) => {
+              const text = readout?.[0] ?? unit.format(value);
+              return `<div class="trend-tip">${lineSample(color, type)}<span>${escapeHTML(label)}</span><b>${text}</b></div>`;
+            }).join("");
         },
       },
       dataZoom: [
@@ -453,15 +486,15 @@ function createTrends() {
           showDataShadow: false,
           filterMode: "none",
           bottom: 5,
-          height: 6,
+          height: 4,
           showDetail: false,
           brushSelect: false,
           borderColor: "transparent",
           backgroundColor: palette["--inset"],
-          fillerColor: echarts.color.modifyAlpha(palette["--blue"], 0.13),
+          fillerColor: echarts.color.modifyAlpha(palette["--muted"], 0.19),
           handleIcon: "path://M0 2Q0 0 2 0Q4 0 4 2V11Q4 13 2 13Q0 13 0 11Z",
-          handleSize: 13,
-          handleStyle: { color: palette["--blue"], opacity: 0.65, borderWidth: 0 },
+          handleSize: 11,
+          handleStyle: { color: palette["--muted"], opacity: 0.65, borderWidth: 0 },
           emphasis: { handleStyle: { opacity: 1 } },
         },
       ],
@@ -469,26 +502,34 @@ function createTrends() {
         const { color } = item;
         return {
           id: item.id,
-          name: item.name,
+          name: CONFIG.multiple ? item.name : item.model,
           type: "line",
           showSymbol: item.isolated,
           symbol: "circle",
-          symbolSize: 4,
-          lineStyle: { width: 1.5, opacity: 0.9, type: item.type, join: "round" },
+          symbolSize: 6,
+          lineStyle: { width: 1.8, opacity: 0.95, type: item.type, join: "round", cap: "round" },
           areaStyle: series.length === 1 ? {
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-              { offset: 0, color: echarts.color.modifyAlpha(color, 0.18) },
+              { offset: 0, color: echarts.color.modifyAlpha(color, 0.09) },
               { offset: 1, color: echarts.color.modifyAlpha(color, 0.01) },
             ]),
           } : null,
           connectNulls: false,
           smooth: false,
           clip: true,
-          sampling: "lttb",
-          emphasis: { focus: "series", lineStyle: { width: 2.3, opacity: 1 } },
+          // Bucket sampling can discard a peak next to a missing observation.
+          sampling: "none",
+          emphasis: { focus: "series", lineStyle: { width: 2.8, opacity: 1 } },
           blur: { lineStyle: { opacity: 0.14 } },
-          itemStyle: { color },
+          itemStyle: { color, borderColor: palette["--panel"], borderWidth: 1 },
           data: item.data,
+          markPoint: {
+            silent: true,
+            symbol: "circle",
+            symbolSize: 6,
+            label: { show: false },
+            data: item.dots,
+          },
           markLine: {
             silent: true,
             animation: false,
@@ -498,7 +539,7 @@ function createTrends() {
             lineStyle: {
               color,
               type: def.latency ? item.type : "dashed",
-              width: 2,
+              width: 1.8,
               opacity: def.latency ? 1 : 0.65,
             },
             data: item.gaps,
@@ -506,6 +547,8 @@ function createTrends() {
         };
       }),
     });
+    cursors.set(plot, draw);
+    draw(cursorTime);
   }
 
   function renderCharts(changed = true) {
@@ -519,7 +562,7 @@ function createTrends() {
     if (!changed || (!state.fleet.length && !charts.size)) return;
     const range = trendWindow();
     const style = getComputedStyle(document.documentElement);
-    renderLegend(range.sources, style);
+    renderLegend(range.sources);
     const palette = Object.fromEntries(
       ["--text", "--muted", "--panel", "--line", "--inset", "--blue", "--amber"]
         .map((name) => [name, style.getPropertyValue(name).trim()]),
