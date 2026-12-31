@@ -1,9 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <title>Router Monitor</title>
-  <rect x="1" y="1" width="62" height="62" rx="16" fill="#111a27" stroke="#2b3e54" stroke-width="2"/>
-  <path d="M12 32h8l5-9 7 18 6-9h3c5 0 5-14 11-14" stroke="#79b8ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M41 32c5 0 5 14 11 14" stroke="#6ad4b1" stroke-width="3" stroke-linecap="round"/>
-  <circle cx="12" cy="32" r="4" fill="#79b8ff"/>
-  <circle cx="52" cy="18" r="4" fill="#6ad4b1"/>
-  <circle cx="52" cy="46" r="4" fill="#6ad4b1"/>
+  <style>
+    .signal { color: #315ee2; }
+    .branch { color: #008f79; }
+    @media (prefers-color-scheme: dark) {
+      .signal { color: #8cb1ff; }
+      .branch { color: #56ddbd; }
+    }
+  </style>
+  <g stroke-linecap="round" stroke-linejoin="round" stroke-width="6.5">
+    <g class="branch">
+      <path stroke="currentColor" d="M35 38Q41 50 55 50"/>
+      <circle cx="55" cy="50" r="6.5" fill="currentColor"/>
+    </g>
+    <g class="signal">
+      <path stroke="currentColor" d="M9 32h4q3 0 5-4l6-12 11 22 7-14Q47 14 55 14"/>
+      <circle cx="9" cy="32" r="6.5" fill="currentColor"/>
+      <circle cx="55" cy="14" r="6.5" fill="currentColor"/>
+    </g>
+  </g>
 </svg>

@@ -4,11 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Router Monitor</title>
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%20fill%3D%22none%22%3E%0A%20%20%3Ctitle%3ERouter%20Monitor%3C%2Ftitle%3E%0A%20%20%3Crect%20x%3D%221%22%20y%3D%221%22%20width%3D%2262%22%20height%3D%2262%22%20rx%3D%2216%22%20fill%3D%22%23111a27%22%20stroke%3D%22%232b3e54%22%20stroke-width%3D%222%22%2F%3E%0A%20%20%3Cpath%20d%3D%22M12%2032h8l5-9%207%2018%206-9h3c5%200%205-14%2011-14%22%20stroke%3D%22%2379b8ff%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%0A%20%20%3Cpath%20d%3D%22M41%2032c5%200%205%2014%2011%2014%22%20stroke%3D%22%236ad4b1%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%2F%3E%0A%20%20%3Ccircle%20cx%3D%2212%22%20cy%3D%2232%22%20r%3D%224%22%20fill%3D%22%2379b8ff%22%2F%3E%0A%20%20%3Ccircle%20cx%3D%2252%22%20cy%3D%2218%22%20r%3D%224%22%20fill%3D%22%236ad4b1%22%2F%3E%0A%20%20%3Ccircle%20cx%3D%2252%22%20cy%3D%2246%22%20r%3D%224%22%20fill%3D%22%236ad4b1%22%2F%3E%0A%3C%2Fsvg%3E%0A"
-    />
+    <link id="favicon" rel="icon" type="image/svg+xml" />
     <script>
       (() => {
         const root = document.documentElement;
@@ -41,40 +37,25 @@
     <main>
       <header>
         <div class="brand">
-          <svg
-            class="brand-logo"
-            aria-hidden="true"
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 64 64"
-            fill="none"
-          >
+          <svg xmlns="http://www.w3.org/2000/svg" id="router-logo" class="brand-logo" viewBox="0 0 64 64" fill="none" aria-hidden="true">
             <title>Router Monitor</title>
-            <rect
-              x="1"
-              y="1"
-              width="62"
-              height="62"
-              rx="16"
-              fill="#111a27"
-              stroke="#2b3e54"
-              stroke-width="2"
-            />
-            <path
-              d="M12 32h8l5-9 7 18 6-9h3c5 0 5-14 11-14"
-              stroke="#79b8ff"
-              stroke-width="3"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-            <path
-              d="M41 32c5 0 5 14 11 14"
-              stroke="#6ad4b1"
-              stroke-width="3"
-              stroke-linecap="round"
-            />
-            <circle cx="12" cy="32" r="4" fill="#79b8ff" />
-            <circle cx="52" cy="18" r="4" fill="#6ad4b1" />
-            <circle cx="52" cy="46" r="4" fill="#6ad4b1" />
+            <style>
+              #router-logo .signal { color: #315ee2; }
+              #router-logo .branch { color: #008f79; }
+              #router-logo[data-theme="dark"] .signal { color: #8cb1ff; }
+              #router-logo[data-theme="dark"] .branch { color: #56ddbd; }
+            </style>
+            <g stroke-linecap="round" stroke-linejoin="round" stroke-width="6.5">
+              <g class="branch">
+                <path stroke="currentColor" d="M35 38Q41 50 55 50"/>
+                <circle cx="55" cy="50" r="6.5" fill="currentColor"/>
+              </g>
+              <g class="signal">
+                <path stroke="currentColor" d="M9 32h4q3 0 5-4l6-12 11 22 7-14Q47 14 55 14"/>
+                <circle cx="9" cy="32" r="6.5" fill="currentColor"/>
+                <circle cx="55" cy="14" r="6.5" fill="currentColor"/>
+              </g>
+            </g>
           </svg>
           <div>
             <h1 data-i18n="Router overview">Router overview</h1>

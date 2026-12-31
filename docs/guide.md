@@ -142,7 +142,7 @@ In this example, Nova-32B's queue grows around 14:05 and Atlas-8B's grows around
 
 | Symptom | What to check |
 | --- | --- |
-| **Status unverified** or **Retrying** | The collector could not confirm the deployment, so worker health is unknown. During a retry, wait for the next sample. If the warning persists, check the deployment heartbeat and collector logs. |
+| **Status unverified** or **Retrying** | Worker health is unknown until the collector confirms a fresh sample. When a routine refresh first sees a Router in **Retrying**, the dashboard checks once more within a second. Setting a manual refresh interval disables this extra check. If the warning persists, check the deployment heartbeat and collector logs. |
 | **Partial connection** | Read the warning to see whether the metrics endpoint or worker registry failed. Check the URL and credentials from the machine running `rmon`. |
 | Proxy counters appear but the worker list is empty | Check the discovery method above. For a proxy without discovery, repeat `--worker` for each engine. |
 | A latency value shows `—` | TTFT and ITL need two valid counter samples with a positive change in observation count. Hover over **TTFT mean** for TTFT coverage, or a dotted model value for partial coverage. |

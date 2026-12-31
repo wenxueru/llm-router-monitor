@@ -219,7 +219,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   const choice = (key, value) => choices(key).find(e => e.dataset.value === encodeURIComponent(value));
   const workerButton = url => allElements().find(element => element.dataset.worker === encodeURIComponent(url));
   const tick = async (delay = Number($('interval').value) * 1000) => {
-    const [id, timer] = [...timers].find(([, timer]) => timer.delay === delay);
+    const scheduled = [...timers].find(([, timer]) => timer.delay === delay);
+    assert.ok(scheduled, `Expected a ${delay}ms timer, found ${[...timers.values()].map(t => t.delay)}`);
+    const [id, timer] = scheduled;
     timers.delete(id);
     now += delay;
     await timer.callback();
@@ -288,11 +290,21 @@ assert.equal(root.dataset.theme, 'light');
 host.message({source: host.parent, data: {...data, theme: 'dark'}});
 assert.equal(root.dataset.theme, 'dark');
 const choose = theme => { $('theme').value = theme; $('theme').trigger('change'); };
+const logo = $('router-logo');
+Object.defineProperty(logo, 'outerHTML', {
+  get() { return `<svg data-theme="${this.dataset.theme}" fill="#abc"/>`; },
+});
+const checkIcon = theme => {
+  assert.equal(logo.dataset.theme, theme);
+  assert.equal($('favicon').href, 'data:image/svg+xml,' + encodeURIComponent(logo.outerHTML));
+};
 choose('light');
 assert.equal(root.dataset.theme, 'light');
 assert.equal(root.dataset.editorTheme, 'dark');
+checkIcon('light');
 assert.equal(stored['router-monitor-editor-theme'], 'light');
 choose('dark');
+checkIcon('dark');
 host.message({source: host.parent, data});
 assert.equal(root.dataset.editorTheme, 'light');
 assert.equal(root.dataset.theme, 'dark');
@@ -300,6 +312,7 @@ assert.equal(stored['router-monitor-editor-theme'], 'dark');
 assert.equal(stored['router-monitor-theme'], 'light');
 choose('system');
 assert.equal(root.dataset.theme, 'light');
+checkIcon('light');
 assert.equal(stored['router-monitor-editor-theme'], 'system');
 """,
             editor=True,
@@ -1108,6 +1121,44 @@ assert.doesNotMatch(html(), /状态校验失败|注册表不可用|正在重试/
 """,
             multiple=True,
             selected="first",
+        )
+
+    def test_retrying_rechecks_new_router_failures_once_and_respects_manual_refresh(self):
+        self.evaluate(
+            r"""
+const [first, second] = fixture.fleet;
+for (const router of fixture.fleet) router.interval = 10;
+const retrying = {ts: '2026-10-25 12:01:23', age_seconds: 1, registry_ok: false,
+  summary: {deployment_state: 'retrying'}, worker_rows: []};
+first.previous = {...first.snapshot, age_seconds: 3};
+first.snapshot = retrying;
+await tick();
+assert.equal(Number($('interval').value), 10);
+assert.match($('worker-rows').innerHTML, /Retrying/);
+assert.doesNotMatch($('worker-rows').innerHTML, /Previous sample/);
+await tick(1000);
+// The first outage persists, but the second Router has just lost its sample.
+second.snapshot = retrying;
+await tick(10000);
+second.snapshot = fixture.snapshot;
+await tick(1000);
+first.snapshot = fixture.snapshot;
+await tick(10000);
+assert.doesNotMatch($('worker-rows').innerHTML, /Retrying/);
+first.snapshot = retrying;
+await tick();
+first.snapshot = fixture.snapshot;
+second.snapshot = retrying;
+await tick(1000);
+// Alternating failures must not chain fast polls.
+second.snapshot = fixture.snapshot;
+await tick(10000);
+$('interval').value = '15';
+first.snapshot = retrying;
+await $('interval').trigger('change');
+await tick(15000);
+""",
+            multiple=True,
         )
 
     def test_single_router_notice_and_empty_table_agree_on_missing_data(self):

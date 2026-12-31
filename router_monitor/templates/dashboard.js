@@ -51,6 +51,9 @@ function applyTheme(redraw = true) {
   const { dataset } = document.documentElement;
   const automatic = dataset.editorTheme ?? (media.matches ? "dark" : "light");
   dataset.theme = preferences.theme === "system" ? automatic : preferences.theme;
+  const logo = $("router-logo");
+  logo.dataset.theme = dataset.theme;
+  $("favicon").href = "data:image/svg+xml," + encodeURIComponent(logo.outerHTML);
   $("theme").value = preferences.theme;
   if (redraw) trends.render();
 }
@@ -427,12 +430,21 @@ async function refreshHistory(fleetChanged) {
   }
 }
 
-async function poll() {
+function startedRetrying(fleet) {
+  const retrying = ({ snapshot }) => snapshot.summary?.deployment_state === "retrying";
+  const pending = fleet.filter(retrying);
+  if (!pending.length) return false;
+  const previous = new Map(state.fleet.filter(retrying).map(({ name, snapshot }) => [name, snapshot.router_url]));
+  return pending.some(({ name, snapshot }) => !previous.has(name) || previous.get(name) !== snapshot.router_url);
+}
+
+async function poll(isRecheck = false) {
   if (state.liveRequest) return;
   clearTimeout(state.pollTimer);
   const controller = new AbortController();
   state.liveRequest = controller;
   const started = Date.now();
+  let recheck = false;
   try {
     const query = routerQuery(CONFIG.router);
     const path = CONFIG.multiple ? "/fleet" : "/data" + (query ? "?" + query : "");
@@ -442,6 +454,8 @@ async function poll() {
       : [{ name: CONFIG.router, interval: CONFIG.collectionSeconds, snapshot: data }];
     const initial = !state.fleet.length;
     const changed = syncRouters(fleet);
+    // One follow-up per regular poll, even if different Routers fail in turn.
+    recheck = preferences.autoInterval && !isRecheck && startedRetrying(fleet);
     state.fleet = fleet;
     state.receivedAt = Date.now();
     state.error = null;
@@ -463,7 +477,9 @@ async function poll() {
       const elapsed = Math.max(0, Date.now() - started);
       const interval = preferences.interval * 1000;
       const delay = state.error ? Math.min(interval, 3000) : Math.max(0, interval - elapsed);
-      state.pollTimer = setTimeout(poll, delay);
+      state.pollTimer = recheck && delay > 1000 && !state.error
+        ? setTimeout(() => poll(true), 1000)
+        : setTimeout(poll, delay);
     }
   }
 }
