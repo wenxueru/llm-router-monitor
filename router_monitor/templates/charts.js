@@ -334,8 +334,8 @@ function createTrends() {
       .filter(item => Number.isFinite(item.low));
     const plot = $("plot-" + def.id);
     const unit = chartUnit(def, series);
-    const latestValue = (name) =>
-      unit.format(series.find((item) => item.model === name)?.data.at(-1)?.[1]);
+    const byModel = CONFIG.multiple ? null : new Map(series.map(item => [item.model, item]));
+    const latestValue = (name) => unit.format(byModel?.get(name)?.data.at(-1)?.[1]);
     const hasData = series.length > 0;
     const hiddenData = !hasData && sources.some(source => !source.visible &&
       source.samples.some(point => Number.isFinite(point.by_model?.[source.model]?.[def.key])));
@@ -388,9 +388,10 @@ function createTrends() {
         left: 0,
         right: 0,
         top: 0,
-        itemWidth: 20,
+        itemWidth: 24,
         itemHeight: 3,
-        icon: "roundRect",
+        // Keep the series dash pattern, without the marker in the middle.
+        itemStyle: { opacity: 0 },
         textStyle: { color: palette["--muted"], fontSize: 11 },
         pageTextStyle: { color: palette["--muted"] },
         pageIconColor: palette["--blue"],
@@ -459,7 +460,8 @@ function createTrends() {
                 label: item.tooltip, color: item.color, type: item.type, value: nearestValue(item, def.key, time / 1000),
               }))
             : params.map((param) => ({
-                label: modelName(param.seriesName), color: param.color, value: param.value[1],
+                label: modelName(param.seriesName), color: param.color,
+                type: byModel.get(param.seriesName)?.type, value: param.value[1],
               }));
           rows.sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
           const readout = rows.length === 1 ? unit.readout(rows[0].value) : null;

@@ -1493,6 +1493,41 @@ for (const deployment_state of ['retrying', 'unverified']) {
             selected="first",
         )
 
+    def test_trends_rotate_patterns_when_models_reuse_a_color(self):
+        self.evaluate(r"""
+const models = [...'abcdefghijklmnopq'];
+fixture.history = [0, 2].map(offset => ({at: 1792900800 + offset,
+  by_model: Object.fromEntries(models.map((model, i) => [model, {running: i, waiting: i}]))}));
+await tick();
+const plot = renderedCharts.get('plot-running');
+const styles = chart => Array.from(chart.getOption().series.filter(Boolean),
+  s => [s.itemStyle.color, String(s.lineStyle.type)]);
+const initial = styles(plot);
+assert.equal(initial.length, 17);
+assert.equal(new Set(initial.map(pair => pair.join(':'))).size, 17);
+const blue = initial[0][0];
+assert.deepEqual(initial.filter(([color]) => color === blue).map(s => s[1]), ['solid', '6,3', '0.5,4']);
+assert.deepEqual(styles(renderedCharts.get('plot-queue')), initial);
+assert.match($('trend-legend').innerHTML, /stroke-dasharray="6 3"/);
+// Both the plotted curve and its local legend sample inherit the dash pattern.
+const dashed = $('plot-running').innerHTML.match(/<path[^>]*stroke-dasharray="6,3"[^>]*>/g);
+assert.equal(dashed.filter(path => path.includes(blue)).length, 2);
+const tip = plot.getOption().tooltip[0].formatter([{
+  seriesName: 'i', color: blue, axisValue: 1792900800000, value: [1792900800000, 8],
+}]);
+assert.match(tip, /stroke-dasharray="6 3"/);
+$('theme').value = 'dark'; $('theme').trigger('change');
+const dark = styles(plot);
+assert.notEqual(dark[0][0], initial[0][0]);
+assert.deepEqual(dark.map(s => s[1]), initial.map(s => s[1]));
+const picker = allElements().find(el => el.dataset.colorIndex === '1');
+picker.value = dark[0][0].toUpperCase(); picker.trigger('change');
+const same = styles(plot).filter(([color]) => color.toLowerCase() === dark[0][0]);
+assert.equal(new Set(same.map(s => s[1])).size, 4);
+$('reset-colors').trigger('click');
+assert.deepEqual(styles(plot), dark);
+""")
+
     def test_same_model_keeps_distinct_router_patterns_when_a_source_disappears(self):
         self.evaluate(
             r"""
@@ -1509,6 +1544,32 @@ assert.deepEqual(routers.slice(1).map(pattern), before.slice(1));
 assert.doesNotMatch($('plot-running').innerHTML, /NaN/);
 """,
             multiple=True,
+        )
+
+    def test_trends_reuse_vacated_patterns_before_repeating(self):
+        self.evaluate(
+            r"""
+const plot = renderedCharts.get('plot-running');
+const router = name => ({name, interval: 2, snapshot: fixture.snapshot});
+fixture.fleet = ['one', 'two', 'three', 'four'].map(router);
+await tick();
+const assertDistinct = count => {
+  const lines = plot.getOption().series.filter(Boolean);
+  assert.equal(lines.length, count);
+  assert.equal(new Set(lines.map(s => s.itemStyle.color)).size, 1);
+  assert.equal(new Set(lines.map(s => String(s.lineStyle.type))).size, count);
+};
+assertDistinct(8);
+// After three Routers leave, reuse their patterns without moving the survivor.
+const pattern = () => plot.getOption().series.find(s => s?.id === JSON.stringify(['one', 'a'])).lineStyle.type;
+const survivor = pattern();
+fixture.fleet = ['new', 'one'].map(router);
+await tick();
+assertDistinct(4);
+assert.deepEqual(pattern(), survivor);
+""",
+            multiple=True,
+            stored={"router-monitor-model-colors": '{"a":"#123456","b":"#123456"}'},
         )
 
     def test_fleet_trends_keep_live_samples_until_history_recovers(self):
